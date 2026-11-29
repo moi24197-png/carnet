@@ -319,3 +319,15 @@ button.removable { padding-right: 12px; }
 .field input[type="password"] { width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--ink); font: inherit; }
 .key i, .doc svg { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 @page { margin: 14mm; }
+
+/* 1.2.0 : traitement mis en avant, résumé par mail, lien contrôle / traitement */
+.featured { gap: 8px; border-color: var(--accent); }
+.featured h2 { font-size: 18px; display: block; }
+.featured .next { font-size: 15px; }
+.featured .next.late { color: var(--high); }
+.take-text select { margin-top: 6px; max-width: 100%; height: 36px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; }
+.add-row input[type="email"] { flex: 1; min-width: 0; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font: inherit; }
+.mailbox summary { font-weight: 600; color: var(--accent); cursor: pointer; padding: 6px 0; }
+.mailbox[open] { display: flex; flex-direction: column; gap: 10px; }
+.mailbox textarea { font-size: 14px; }
+.btn-link { display: inline-flex; align-items: center; justify-content: center; height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; font-weight: 500; }

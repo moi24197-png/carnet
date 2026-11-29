@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.2.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -194,22 +194,29 @@ const setGroup = (id, labels) => each($(id).children, (c) => c.setAttribute("ari
 
 // Contrôles rapides (oui / non), définis dans les réglages
 let checkInputs = [];
+const linkedTreatment = (c) => c.treatmentId && vault ? vault.treatments.find((t) => t.id === c.treatmentId && !t.end) || null : null;
+const linkedIds = () => vault.settings.checks.filter((c) => c.askTreatment && c.treatmentId).map((c) => c.treatmentId);
 function buildChecks(entryChecks) {
   const root = $("checks"); root.textContent = ""; checkInputs = [];
   (vault ? vault.settings.checks : []).forEach((c, i) => {
     const prev = (entryChecks || {})[c.id] || {};
     const follow = h("div", { class: "follow" });
+    // Un contrôle peut être lié à un traitement : sa réponse « pris » note alors la prise de ce traitement,
+    // qui n'apparaît plus en double dans « Traitements du jour ».
+    const linked = linkedTreatment(c);
+    const takenToday = linked && linked.takes.indexOf(TODAY) >= 0;
     // Avec « Non », la question devient celle d'une prise préventive (traitement pris sans que le symptôme soit apparu).
-    const ttt = c.askTreatment ? chipInput("check-" + i + "-ttt", ["Oui", "Pas encore"], { initial: [prev.ttt] }) : null;
+    const ttt = c.askTreatment ? chipInput("check-" + i + "-ttt", ["Oui", "Pas encore"], { initial: [takenToday ? "Oui" : prev.ttt] }) : null;
     const question = h("span");
+    const what = linked ? linked.name : "Traitement";
     const showFollow = (v) => {
       follow.hidden = !(v && ttt);
-      question.textContent = v === "Non" ? "Traitement préventif pris ?" : "Traitement pris ?";
+      question.textContent = v === "Non" ? what + " pris en préventif ?" : what + " pris ?";
     };
     if (ttt) follow.append(question, ttt.el);
     const yn = chipInput("check-" + i, ["Non", "Oui"], { initial: [prev.on === true ? "Oui" : prev.on === false ? "Non" : null], onChange: showFollow });
     showFollow(prev.on === true ? "Oui" : prev.on === false ? "Non" : null);
-    checkInputs.push({ id: c.id, yn, ttt });
+    checkInputs.push({ id: c.id, yn, ttt, linked });
     root.append(h("section", { "aria-label": c.label }, h("h2", { text: c.label }), yn.el, follow));
   });
 }
@@ -218,6 +225,7 @@ function readChecks() {
   checkInputs.forEach((c) => {
     const v = c.yn.get();
     if (v) out[c.id] = { on: v === "Oui", ttt: c.ttt ? c.ttt.get() : null };
+    if (v && c.linked && c.ttt && c.ttt.get()) setTake(c.linked, TODAY, c.ttt.get() === "Oui");
   });
   return out;
 }
@@ -245,6 +253,7 @@ function buildMorning() {
   fillForm(vault.entries[TODAY]);
   $("save").textContent = vault.entries[TODAY] ? "Mettre à jour la saisie" : "Enregistrer la journée";
   renderWeek();
+  renderFeatured();
   renderTodayTrt();
   renderBackupNudge();
 }
@@ -365,6 +374,21 @@ function freqInput(prefix, t) {
 }
 // Toutes les 2 semaines : la prochaine prise tombe 14 jours après la dernière prise notée, sinon à la date de départ.
 const nextDue = (t) => t.takes.length ? addDays(lastOf(t.takes), 14) : (t.anchor || t.start);
+// Prochaine prise prévue, quel que soit le rythme (null pour « à la demande » ou un traitement arrêté).
+function nextDueAny(t) {
+  if (t.end || t.freq === "asneeded") return null;
+  if (t.freq === "biweekly") return nextDue(t);
+  let k = t.takes.indexOf(TODAY) >= 0 ? addDays(TODAY, 1) : TODAY;
+  if (k < t.start) k = t.start;
+  for (let i = 0; i < 8; i++, k = addDays(k, 1)) {
+    if (t.freq === "daily" || t.days.indexOf(keyDate(k).getDay()) >= 0) return k;
+  }
+  return null;
+}
+function relDay(k) {
+  const n = daysBetween(TODAY, k);
+  return n === 0 ? "aujourd'hui" : n === 1 ? "demain" : n > 1 ? "dans " + n + " jours" : "en retard de " + plural(-n, "jour", "jours");
+}
 const freqText = (t) => t.freq === "biweekly" ? "Toutes les 2 semaines" : t.freq === "daily" ? "Tous les jours"
   : t.freq === "days" ? (WEEKDAYS.filter((d) => t.days.indexOf(d[1]) >= 0).map((d) => d[0]).join(", ") || "Jours à préciser") : "À la demande";
 const isDue = (t, k) => t.freq === "biweekly" ? (k >= nextDue(t) && k <= TODAY)
@@ -397,9 +421,24 @@ function freqForm(t) {
     h("div", { class: "row" }, h("button", { type: "submit", class: "primary slim", text: "Enregistrer le rythme" }),
       h("button", { type: "button", class: "ghost", text: "Annuler", onclick: () => { ui.freqFor = null; renderTreatments(); } })));
 }
+function renderFeatured() {
+  const root = $("featured"); root.textContent = "";
+  const t = vault && vault.treatments.find((x) => x.featured && !x.end);
+  root.hidden = !t;
+  if (!t) return;
+  const next = nextDueAny(t), taken = t.takes.indexOf(TODAY) >= 0, late = Boolean(next && next < TODAY);
+  const recent = t.takes.slice(-4).reverse();
+  root.append(h("div", { class: "card-head" }, h("h2", { text: t.name }), h("span", { class: "pill " + (late ? "phase-0" : "phase-3"), text: freqText(t) })),
+    h("p", { class: "next" + (late ? " late" : "") }, next ? ["Prochaine prise : ", h("strong", { text: fmtDay(next) }), " (" + relDay(next) + ")"] : (taken ? "Pris aujourd'hui." : "Pas de prochaine prise prévue.")),
+    h("p", { class: "meta", text: recent.length ? "Dernières prises : " + recent.map(fmtDay).join(" · ") : "Aucune prise notée pour l'instant." }),
+    h("div", { class: "row" }, h("button", { type: "button", id: "featured-take", class: taken ? "ghost" : "primary slim", text: taken ? "Annuler la prise d'aujourd'hui" : "Marquer pris aujourd'hui",
+      onclick: () => { setTake(t, TODAY, !taken); save(() => { renderFeatured(); renderTodayTrt(); }); } }),
+      h("button", { type: "button", class: "link inline", text: "Voir la fiche", onclick: () => switchView("traitements") })));
+}
 function renderTodayTrt() {
   const root = $("today-trt"); root.textContent = "";
-  const list = vault ? vault.treatments.filter((t) => !t.end) : [];
+  const hidden = vault ? linkedIds() : [];
+  const list = vault ? vault.treatments.filter((t) => !t.end && !t.featured && hidden.indexOf(t.id) < 0) : [];
   $("today-trt-section").hidden = !list.length;
   list.slice().sort((a, b) => isDue(b, TODAY) - isDue(a, TODAY)).forEach((t, i) => {
     const taken = t.takes.indexOf(TODAY) >= 0, due = isDue(t, TODAY);
@@ -470,9 +509,12 @@ function treatmentCard(t) {
   if (!t.end && ui.freqFor !== t.id) actions.push(h("button", { type: "button", class: "ghost", text: "Rythme", onclick: () => { ui.freqFor = t.id; ui.evalFor = null; renderTreatments(); } }));
   actions.push(t.end
     ? h("button", { type: "button", class: "ghost", text: "Reprendre", onclick: () => { t.end = null; save(renderTreatments); } })
-    : h("button", { type: "button", class: "ghost", text: "Arrêter", onclick: () => { t.end = TODAY; ui.evalFor = null; save(renderTreatments); } }));
+    : h("button", { type: "button", class: "ghost", text: "Arrêter", onclick: () => { t.end = TODAY; t.featured = false; ui.evalFor = null; save(renderTreatments); } }));
+  if (!t.end) actions.push(h("button", { type: "button", class: "ghost", text: t.featured ? "Retirer de l'accueil" : "Mettre en avant",
+    onclick: () => { const on = !t.featured; vault.treatments.forEach((x) => { x.featured = false; }); t.featured = on; save(renderTreatments); } }));
   return h("article", { class: "card" + (t.end ? " closed" : "") },
-    h("div", { class: "card-head" }, h("h3", { text: t.name }), h("span", { class: "pill " + (t.end ? "phase-3" : "phase-1"), text: t.end ? "Arrêté" : "En cours" })),
+    h("div", { class: "card-head" }, h("h3", { text: t.name + (t.featured ? " ★" : "") }), h("span", { class: "pill " + (t.end ? "phase-3" : "phase-1"), text: t.end ? "Arrêté" : "En cours" })),
+    !t.end && nextDueAny(t) ? h("p", { class: "last", text: "Prochaine prise : " + fmtDay(nextDueAny(t)) + " (" + relDay(nextDueAny(t)) + ")" }) : null,
     h("p", { class: "meta", text: [t.target ? "Pour : " + t.target : null, t.dose || null, freqText(t), when].filter(Boolean).join(" · ") }),
     t.note ? h("p", { class: "meta", text: t.note }) : null,
     last ? h("p", { class: "last", text: "Dernière évaluation le " + fmtDate(last.date) + " : " + evalText(last) }) : h("p", { class: "meta", text: "Pas encore évalué." }),
@@ -715,6 +757,50 @@ function injSection(list, start, detailed) {
   });
   return h("section", null, out);
 }
+function mailSummary(start, N) {
+  const s = vault.settings, pts = [];
+  for (let i = 0; i < N; i++) { const k = addDays(start, i), e = vault.entries[k]; if (e && e.score) pts.push({ k, i, v: e.score, e }); }
+  const lines = ["Bonjour Docteur,", "", "Voici le point sur mon suivi « " + s.name + " » du " + fmtFull(start) + " au " + fmtFull(TODAY) + " :"];
+  if (pts.length) {
+    const vals = pts.map((p) => p.v), avg = vals.reduce((a, b) => a + b, 0) / vals.length, flares = pts.filter((p) => p.v >= 7);
+    let ep = 0, last = null; flares.forEach((p) => { if (last === null || p.i - last > 1) ep++; last = p.i; });
+    lines.push("- Note moyenne " + fr1(avg) + "/10 (1 = aucun symptôme, 10 = poussée sévère)" + (Math.min(...vals) === Math.max(...vals) ? "" : ", de " + Math.min(...vals) + " à " + Math.max(...vals)) + ", sur " + plural(pts.length, "jour noté", "jours notés") + ".");
+    lines.push("- " + (flares.length ? plural(flares.length, "jour", "jours") + " en poussée (note de 7 ou plus), en " + plural(ep, "épisode", "épisodes") + "." : "Aucun jour en poussée (note de 7 ou plus)."));
+    const zones = tally(pts.map((p) => p.e.zones)).slice(0, 3);
+    if (zones.length) lines.push("- Zones les plus touchées : " + zones.map((z) => z[0].toLowerCase()).join(", ") + ".");
+  } else lines.push("- Pas de saisie sur la période.");
+  vault.treatments.filter((t) => t.start <= TODAY && (!t.end || t.end >= start) && (t.featured || t.target === s.name)).forEach((t) => {
+    const takes = t.takes.filter((k) => k >= start), next = nextDueAny(t);
+    lines.push("- " + t.name + (t.end ? " (arrêté le " + fmtDate(t.end) + ")" : "") + " : " + (takes.length ? plural(takes.length, "prise", "prises") + (takes.length <= 6 ? " (" + takes.map(fmtDate).join(", ") + ")" : "") : "aucune prise notée") + (next ? ", prochaine prévue le " + fmtDate(next) : "") + ".");
+    lines[lines.length - 1] = lines[lines.length - 1].replace(/\.\.$/, ".");
+  });
+  s.checks.forEach((c) => {
+    const on = pts.filter((p) => (p.e.checks || {})[c.id] && p.e.checks[c.id].on).length;
+    const prev = pts.filter((p) => isPreventive((p.e.checks || {})[c.id])).length;
+    if (on || prev) lines.push("- " + c.label + " : " + (on ? plural(on, "jour", "jours") : "aucun jour") + (prev ? ", traitement préventif pris " + prev + " fois" : "") + ".");
+  });
+  const side = [];
+  vault.treatments.forEach((t) => t.evals.filter((ev) => ev.date >= start && ev.sideEffects).forEach((ev) => side.push(ev.sideEffects + " (" + t.name + ")")));
+  if (side.length) lines.push("- Effets indésirables signalés : " + side.slice(-3).join(" ; ") + ".");
+  lines.push("", "Bien cordialement,");
+  return lines.join("\n");
+}
+function mailBlock(start, N) {
+  const body = h("textarea", { id: "mail-body", rows: "12", "aria-label": "Texte du mail" });
+  body.value = mailSummary(start, N);
+  const subject = vault.settings.name + " : suivi du " + fmtDate(start) + " au " + fmtDate(TODAY);
+  const open = h("a", { class: "btn-link", id: "mail-open", text: "Ouvrir dans ma messagerie" });
+  const refresh = () => { open.href = "mailto:" + encodeURIComponent(vault.settings.doctorEmail || "") + "?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(body.value); };
+  body.addEventListener("input", refresh); refresh();
+  const copy = h("button", { type: "button", class: "ghost", id: "mail-copy", text: "Copier le texte", onclick: () => {
+    const done = () => { copy.textContent = "Copié"; };
+    const fallback = () => { body.select(); copy.textContent = "Texte sélectionné : copie-le"; };
+    try { navigator.clipboard.writeText(body.value).then(done, fallback); } catch (e) { fallback(); }
+  } });
+  return h("details", { class: "mailbox no-print", id: "mail-details" }, h("summary", { text: "Résumé par mail" }),
+    h("p", { class: "meta", text: "Quelques lignes à envoyer depuis ta messagerie. Tu peux modifier le texte avant l'envoi. Un mail n'est pas chiffré : n'y laisse que ce que tu veux bien transmettre." }),
+    body, h("div", { class: "row" }, open, copy));
+}
 function printRecap() {
   const prev = document.title;
   document.title = "Recap-" + TODAY;   // nom proposé pour le PDF
@@ -739,7 +825,8 @@ function renderRecap() {
     field("Ou depuis une date", "ton dernier rendez-vous, par exemple", since),
     field("Destinataire", "optionnel, non enregistré", to),
     h("button", { type: "button", class: "primary", id: "recap-print", text: "Enregistrer en PDF", onclick: printRecap }),
-    h("p", { class: "meta", text: "Dans la fenêtre qui s'ouvre, choisis « Enregistrer au format PDF » comme imprimante." })));
+    h("p", { class: "meta", text: "Dans la fenêtre qui s'ouvre, choisis « Enregistrer au format PDF » comme imprimante." }),
+    mailBlock(start, N)));
 
   const W = Math.max(240, ($("view-recap").clientWidth || 356) - 34);
   const inPeriod = (o) => o.start <= TODAY && (!o.end || o.end >= start);
@@ -792,6 +879,14 @@ function secretForm(id, title, submitLabel, fields, onSubmit) {
 async function rawKeyFromPass(pass) {
   try { return await unwrapKey(wraps.pw, pass); } catch (e) { throw new Error("Phrase actuelle incorrecte."); }
 }
+function linkSelect(c, i) {
+  const opts = vault.treatments.filter((t) => !t.end);
+  const sel = h("select", { id: "set-check-link-" + i, "aria-label": "Traitement lié à " + c.label },
+    h("option", { value: "", text: "Aucun traitement lié" }),
+    opts.map((t) => h("option", { value: t.id, text: "Lié à : " + t.name, selected: t.id === c.treatmentId })));
+  sel.addEventListener("change", () => { c.treatmentId = sel.value || null; save(renderSettings); });
+  return sel;
+}
 function renderSettings() {
   const root = $("reglages"); root.textContent = "";
   if (!vault) return;
@@ -810,7 +905,8 @@ function renderSettings() {
   const cAsk = h("input", { type: "checkbox", id: "set-check-ask" });
   root.append(h("section", null, h("h2", null, "Contrôles rapides", h("small", { text: "question oui / non chaque matin" })),
     s.checks.length ? h("div", { class: "list" }, s.checks.map((c, i) => h("div", { class: "take-row" },
-      h("div", { class: "take-text" }, h("strong", { text: c.label }), h("span", { class: "meta", text: c.askTreatment ? "Demande aussi si le traitement a été pris" : "Oui ou non" })),
+      h("div", { class: "take-text" }, h("strong", { text: c.label }), h("span", { class: "meta", text: c.askTreatment ? "Demande aussi si le traitement a été pris" : "Oui ou non" }),
+        c.askTreatment ? linkSelect(c, i) : null),
       confirmButton("Retirer", () => { s.checks = s.checks.filter((x) => x !== c); save(renderSettings); }, "Confirmer")))) : h("p", { class: "meta", text: "Aucun contrôle rapide." }),
     h("form", { class: "card form", onsubmit: (e) => {
       e.preventDefault();
@@ -821,6 +917,11 @@ function renderSettings() {
     } }, field("Nouveau contrôle", null, cLabel), h("label", { class: "check" }, cAsk, "Demander aussi si un traitement a été pris"),
       h("div", { class: "row" }, h("button", { type: "submit", class: "primary slim", text: "Ajouter le contrôle" }))),
     h("p", { class: "meta", text: "Retirer un contrôle le masque des prochaines saisies. Les jours déjà notés restent dans le carnet." })));
+
+  const mail = h("input", { type: "email", id: "set-mail", maxlength: "120", placeholder: "adresse@exemple.fr", value: s.doctorEmail || null, autocomplete: "off" });
+  root.append(h("section", null, h("h2", null, "Mail au médecin", h("small", { text: "optionnel" })),
+    h("form", { class: "add-row", onsubmit: (e) => { e.preventDefault(); s.doctorEmail = mail.value.trim(); save(renderSettings); } }, mail, h("button", { type: "submit", text: "Enregistrer" })),
+    h("p", { class: "meta", text: "Pré-remplit le destinataire du résumé par mail (onglet Suivi, puis récap). L'adresse est stockée chiffrée." })));
 
   const age = vault.lastBackup ? daysBetween(vault.lastBackup, TODAY) : null;
   root.append(h("section", null, h("h2", { text: "Sauvegarde" }),
