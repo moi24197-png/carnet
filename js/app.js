@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.3.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -19,8 +19,8 @@ const SLEEP = ["Bon", "Moyen", "Mauvais"];
 const INJ_TYPES = ["Tendinite", "Entorse", "Fracture", "Lésion musculaire", "Autre"];
 const PHASES = ["Aiguë", "Rééducation", "Reprise", "Guérie"];
 const MISSES = ["Aucun oubli", "Quelques oublis", "Souvent oublié"];
-const FREQS = ["Tous les jours", "Certains jours", "Toutes les 2 semaines", "À la demande"];
-const FREQ_KEYS = ["daily", "days", "biweekly", "asneeded"];
+const FREQS = ["Tous les jours", "Certains jours", "Toutes les N semaines", "À la demande"];
+const FREQ_KEYS = ["daily", "days", "interval", "asneeded"];
 const WEEKDAYS = [["Lun", 1], ["Mar", 2], ["Mer", 3], ["Jeu", 4], ["Ven", 5], ["Sam", 6], ["Dim", 0]];
 /* ---------- Utilitaires ---------- */
 const $ = (id) => document.getElementById(id);
@@ -95,7 +95,11 @@ function normVault(v) {
   v.settings = Object.assign({}, DEFAULT_SETTINGS, v.settings || {});
   ["zones", "triggers", "checks"].forEach((k) => { v.settings[k] = (v.settings[k] || []).slice(); });
   v.lastBackup = v.lastBackup || null;
-  v.treatments.forEach((t) => { t.freq = t.freq || "asneeded"; t.days = t.days || []; t.takes = t.takes || []; t.evals = t.evals || []; t.anchor = t.anchor || null; });
+  v.treatments.forEach((t) => {
+    t.freq = t.freq || "asneeded"; t.days = t.days || []; t.takes = t.takes || []; t.evals = t.evals || []; t.anchor = t.anchor || null;
+    if (t.freq === "biweekly") { t.freq = "interval"; t.weeks = 2; }   // ancien rythme « toutes les 2 semaines »
+    t.weeks = t.weeks || 2; t.rhythmLog = t.rhythmLog || [];
+  });
   v.injuries.forEach((j) => { j.points = j.points || []; });
   return v;
 }
@@ -360,24 +364,28 @@ function freqInput(prefix, t) {
   const daysBox = chipInput(prefix + "-day", WEEKDAYS.map((d) => d[0]), { multi: true, initial: WEEKDAYS.filter((d) => t.days.indexOf(d[1]) >= 0).map((d) => d[0]) });
   const daysField = field("Jours de prise", null, daysBox.el);
   daysField.hidden = t.freq !== "days";
+  const weeks = h("input", { type: "number", id: prefix + "-weeks", min: "1", max: "26", step: "1", inputmode: "numeric", value: String(t.weeks || 2) });
+  const weeksField = field("Toutes les", "en semaines : 2 = deux fois par mois, 4 = une fois par mois", h("div", { class: "weeks-row" }, weeks, h("span", { text: "semaines" })));
   const anchor = h("input", { type: "date", id: prefix + "-anchor", value: t.anchor || TODAY });
-  const anchorField = field("Première ou prochaine prise", "ensuite 14 jours après chaque prise notée", anchor);
-  anchorField.hidden = t.freq !== "biweekly";
+  const anchorField = field("Première ou prochaine prise", "utile tant qu'aucune prise n'est notée", anchor);
+  const intervalGroup = h("div", { class: "field-group" }, weeksField, anchorField);
+  intervalGroup.hidden = t.freq !== "interval";
   const freq = chipInput(prefix + "-freq", FREQS, { initial: [FREQS[FREQ_KEYS.indexOf(t.freq)]],
-    onChange: (v) => { daysField.hidden = v !== FREQS[1]; anchorField.hidden = v !== FREQS[2]; } });
-  return { el: h("div", { class: "field-group" }, field("Rythme", "sert au rappel du matin", freq.el), daysField, anchorField),
+    onChange: (v) => { daysField.hidden = v !== FREQS[1]; intervalGroup.hidden = v !== FREQS[2]; } });
+  return { el: h("div", { class: "field-group" }, field("Rythme", "sert au rappel du matin", freq.el), daysField, intervalGroup),
     get: () => {
       const f = FREQ_KEYS[FREQS.indexOf(freq.get())] || "asneeded";
+      const w = Math.min(26, Math.max(1, Math.round(Number(weeks.value) || 2)));
       return { freq: f, days: f === "days" ? WEEKDAYS.filter((d) => daysBox.get().indexOf(d[0]) >= 0).map((d) => d[1]) : [],
-        anchor: f === "biweekly" ? (anchor.value || TODAY) : null };
+        weeks: f === "interval" ? w : (t.weeks || 2), anchor: f === "interval" ? (anchor.value || TODAY) : null };
     } };
 }
-// Toutes les 2 semaines : la prochaine prise tombe 14 jours après la dernière prise notée, sinon à la date de départ.
-const nextDue = (t) => t.takes.length ? addDays(lastOf(t.takes), 14) : (t.anchor || t.start);
+// Toutes les N semaines : la prochaine prise tombe N semaines après la dernière prise notée, sinon à la date de départ.
+const nextDue = (t) => t.takes.length ? addDays(lastOf(t.takes), 7 * (t.weeks || 2)) : (t.anchor || t.start);
 // Prochaine prise prévue, quel que soit le rythme (null pour « à la demande » ou un traitement arrêté).
 function nextDueAny(t) {
   if (t.end || t.freq === "asneeded") return null;
-  if (t.freq === "biweekly") return nextDue(t);
+  if (t.freq === "interval") return nextDue(t);
   let k = t.takes.indexOf(TODAY) >= 0 ? addDays(TODAY, 1) : TODAY;
   if (k < t.start) k = t.start;
   for (let i = 0; i < 8; i++, k = addDays(k, 1)) {
@@ -389,34 +397,42 @@ function relDay(k) {
   const n = daysBetween(TODAY, k);
   return n === 0 ? "aujourd'hui" : n === 1 ? "demain" : n > 1 ? "dans " + n + " jours" : "en retard de " + plural(-n, "jour", "jours");
 }
-const freqText = (t) => t.freq === "biweekly" ? "Toutes les 2 semaines" : t.freq === "daily" ? "Tous les jours"
+const freqText = (t) => t.freq === "interval" ? (t.weeks === 1 ? "Toutes les semaines" : "Toutes les " + (t.weeks || 2) + " semaines") : t.freq === "daily" ? "Tous les jours"
   : t.freq === "days" ? (WEEKDAYS.filter((d) => t.days.indexOf(d[1]) >= 0).map((d) => d[0]).join(", ") || "Jours à préciser") : "À la demande";
-const isDue = (t, k) => t.freq === "biweekly" ? (k >= nextDue(t) && k <= TODAY)
+const isDue = (t, k) => t.freq === "interval" ? (k >= nextDue(t) && k <= TODAY)
   : k >= t.start && (t.freq === "daily" || (t.freq === "days" && t.days.indexOf(keyDate(k).getDay()) >= 0));
 function setTake(t, k, on) {
   t.takes = t.takes.filter((x) => x !== k);
   if (on) { t.takes.push(k); t.takes.sort(); }
 }
 function takesBlock(t) {
-  const cells = [], date = dateInput("take-date-" + t.id);
+  const cells = [], date = dateInput("take-date-" + t.id), span = t.freq === "interval" ? 28 : 14;
   let count = 0;
-  for (let d = 13; d >= 0; d--) {
+  for (let d = span - 1; d >= 0; d--) {
     const k = addDays(TODAY, -d), taken = t.takes.indexOf(k) >= 0;
     if (taken) count++;
     cells.push(h("span", { class: taken ? "on" : (isDue(t, k) && (!t.end || k <= t.end) ? "due" : "off"), title: fmtDay(k) }));
   }
   const last = lastOf(t.takes);
   return h("div", { class: "takes-block" },
-    h("div", { class: "strip", role: "img", "aria-label": count + " prises sur les 14 derniers jours" }, cells),
-    h("p", { class: "meta", text: plural(count, "prise", "prises") + " sur les 14 derniers jours" + (last ? " · dernière le " + fmtDay(last) : "") + ". Case pleine : pris. Case cerclée : prévu, non noté." }),
+    h("div", { class: "strip", role: "img", "aria-label": count + " prises sur les " + span + " derniers jours" }, cells),
+    h("p", { class: "meta", text: plural(count, "prise", "prises") + " sur les " + span + " derniers jours" + ((last ? " · dernière le " + fmtDay(last) : "") + ". Case pleine : pris. Case cerclée : prévu, non noté.").replace("..", ".") }),
     h("details", { class: "history" }, h("summary", { text: "Prises (" + t.takes.length + ")" }),
       h("ul", null, t.takes.slice().reverse().map((k) => h("li", null, fmtDay(k) + " ",
         h("button", { type: "button", class: "link inline", text: "retirer", onclick: () => { setTake(t, k, false); save(renderTreatments); } })))),
       h("div", { class: "add-row" }, date, h("button", { type: "button", text: "Ajouter cette date", onclick: () => { if (date.value) { setTake(t, date.value, true); save(renderTreatments); } } }))));
 }
+const rhythmText = (r) => r.from.toLowerCase() + " → " + r.to.toLowerCase();
 function freqForm(t) {
   const f = freqInput("fq", t);
-  return h("form", { class: "form inner", onsubmit: (e) => { e.preventDefault(); Object.assign(t, f.get()); ui.freqFor = null; save(renderTreatments); } },
+  return h("form", { class: "form inner", onsubmit: (e) => {
+    e.preventDefault();
+    const before = freqText(t);
+    Object.assign(t, f.get());
+    const after = freqText(t);
+    if (before !== after) t.rhythmLog.push({ date: TODAY, from: before, to: after });   // garde la trace des changements de posologie
+    ui.freqFor = null; save(renderTreatments);
+  } },
     f.el,
     h("div", { class: "row" }, h("button", { type: "submit", class: "primary slim", text: "Enregistrer le rythme" }),
       h("button", { type: "button", class: "ghost", text: "Annuler", onclick: () => { ui.freqFor = null; renderTreatments(); } })));
@@ -442,8 +458,8 @@ function renderTodayTrt() {
   $("today-trt-section").hidden = !list.length;
   list.slice().sort((a, b) => isDue(b, TODAY) - isDue(a, TODAY)).forEach((t, i) => {
     const taken = t.takes.indexOf(TODAY) >= 0, due = isDue(t, TODAY);
-    const when = due ? (t.freq === "biweekly" && nextDue(t) < TODAY ? "Prévu depuis le " + fmtDay(nextDue(t)) : "Prévu aujourd'hui")
-      : t.freq === "asneeded" ? "À la demande" : t.freq === "biweekly" ? "Prochaine prise le " + fmtDay(nextDue(t)) : "Pas prévu aujourd'hui";
+    const when = due ? (t.freq === "interval" && nextDue(t) < TODAY ? "Prévu depuis le " + fmtDay(nextDue(t)) : "Prévu aujourd'hui")
+      : t.freq === "asneeded" ? "À la demande" : t.freq === "interval" ? "Prochaine prise le " + fmtDay(nextDue(t)) : "Pas prévu aujourd'hui";
     root.append(h("div", { class: "take-row" + (due && !taken ? " due" : "") },
       h("div", { class: "take-text" }, h("strong", { text: t.name }), h("span", { class: "meta", text: when + (t.dose ? " · " + t.dose : "") })),
       h("div", { class: "chips" }, h("button", { type: "button", id: "take-today-" + i, "aria-pressed": taken ? "true" : "false", text: taken ? "Pris" : "Marquer pris",
@@ -468,7 +484,7 @@ function renderTrtNew() {
     e.preventDefault();
     if (!name.value.trim()) { msg.textContent = "Indique le nom du traitement."; return; }
     vault.treatments.push(Object.assign({ id: newId(), name: name.value.trim(), target: target.get(), dose: dose.value.trim(),
-      start: start.value || TODAY, end: null, note: note.value.trim(), evals: [], takes: [] }, freq.get()));
+      start: start.value || TODAY, end: null, note: note.value.trim(), evals: [], takes: [], rhythmLog: [] }, freq.get()));
     ui.trtNew = false; save(renderTreatments);
   } },
     h("h3", { text: "Nouveau traitement" }),
@@ -516,12 +532,14 @@ function treatmentCard(t) {
     h("div", { class: "card-head" }, h("h3", { text: t.name + (t.featured ? " ★" : "") }), h("span", { class: "pill " + (t.end ? "phase-3" : "phase-1"), text: t.end ? "Arrêté" : "En cours" })),
     !t.end && nextDueAny(t) ? h("p", { class: "last", text: "Prochaine prise : " + fmtDay(nextDueAny(t)) + " (" + relDay(nextDueAny(t)) + ")" }) : null,
     h("p", { class: "meta", text: [t.target ? "Pour : " + t.target : null, t.dose || null, freqText(t), when].filter(Boolean).join(" · ") }),
+    t.rhythmLog.length ? h("p", { class: "meta", text: "Rythme changé le " + fmtDate(lastOf(t.rhythmLog).date) + " : " + rhythmText(lastOf(t.rhythmLog)) }) : null,
     t.note ? h("p", { class: "meta", text: t.note }) : null,
     last ? h("p", { class: "last", text: "Dernière évaluation le " + fmtDate(last.date) + " : " + evalText(last) }) : h("p", { class: "meta", text: "Pas encore évalué." }),
     ui.evalFor === t.id && !t.end ? evalForm(t) : null,
     ui.freqFor === t.id && !t.end ? freqForm(t) : null,
     takesBlock(t),
     historyBlock("Évaluations", t.evals.map((ev) => ({ date: ev.date, text: evalText(ev) }))),
+    historyBlock("Changements de rythme", t.rhythmLog.map((r) => ({ date: r.date, text: rhythmText(r) }))),
     h("div", { class: "row" }, actions, confirmButton("Supprimer", () => { vault.treatments = vault.treatments.filter((x) => x !== t); save(renderTreatments); })));
 }
 function renderTreatments() {
@@ -603,7 +621,8 @@ function renderSuivi() {
     if (on.length || prev.length) lanes.push({ label: clip(c.label, 40), kind: "marks", days: on, prev });
   });
   vault.treatments.filter((t) => t.start <= TODAY && (!t.end || t.end >= start)).forEach((t) => lanes.push({ label: "Traitement · " + clip(t.name, 34), kind: "trt",
-    a: t.start < start ? start : t.start, b: t.end || TODAY, dots: t.takes.filter((k) => k >= start && k <= TODAY) }));
+    a: t.start < start ? start : t.start, b: t.end || TODAY, dots: t.takes.filter((k) => k >= start && k <= TODAY),
+    changes: t.rhythmLog.map((r) => r.date).filter((k) => k >= start && k <= TODAY) }));
   vault.injuries.filter((j) => j.start <= TODAY && (!j.end || j.end >= start)).forEach((j) => lanes.push({ label: "Blessure · " + clip(j.name, 36), kind: "inj",
     a: j.start < start ? start : j.start, b: j.end || TODAY, dots: j.points.map((p) => p.date).filter((k) => k >= start && k <= TODAY) }));
   const LY = T + PH + 34, LH = 30, H = lanes.length ? LY + lanes.length * LH : T + PH + 26;
@@ -636,6 +655,7 @@ function renderSuivi() {
       const x1 = x(idx(ln.a)), x2 = x(idx(ln.b > TODAY ? TODAY : ln.b)), color = ln.kind === "trt" ? "var(--accent)" : "var(--c-inj)";
       svg.append(sv("rect", { x: x1 - 4, y: by, width: Math.max(8, x2 - x1 + 8), height: 8, rx: 4, fill: color, "fill-opacity": 0.3 }));
       ln.dots.forEach((k) => svg.append(sv("circle", { cx: x(idx(k)), cy: by + 4, r: 3, fill: color })));
+      (ln.changes || []).forEach((k) => svg.append(sv("rect", { x: x(idx(k)) - 1, y: by - 4, width: 2, height: 16, fill: "var(--ink)" })));
     }
   });
 
@@ -659,7 +679,8 @@ function renderSuivi() {
 
   const hasPrev = lanes.some((ln) => ln.prev && ln.prev.length);
   const legend = (lanes.length ? "Bandes : durée d'un traitement ou d'une blessure, points : jours de prise ou de suivi. " : "")
-    + (hasPrev ? "Rectangle rouge : symptôme noté. Cercle vide : traitement préventif pris sans symptôme. " : "") + "Touche le graphique pour voir un jour.";
+    + (hasPrev ? "Rectangle rouge : symptôme noté. Cercle vide : traitement préventif pris sans symptôme. " : "")
+    + (lanes.some((ln) => ln.changes && ln.changes.length) ? "Trait vertical : changement de rythme. " : "") + "Touche le graphique pour voir un jour.";
   root.append(h("h2", null, vault.settings.name, h("small", { text: "10 = le pire" })), h("p", { class: "summary", text: summary }),
     h("div", { class: "chart-card" }, svg), severityKeys(), h("p", { class: "meta", text: legend }), detail);
 
@@ -739,6 +760,7 @@ function trtSection(list, start) {
       t.freq !== "asneeded" || takes.length ? h("span", { text: "Prises notées sur la période : " + takes.length + (takes.length && takes.length <= 8 ? " (" + takes.map(fmtDate).join(", ") + ")" : "") }) : null,
       last ? h("span", { text: "Dernière évaluation (" + fmtDate(last.date) + ") : " + evalText(last) }) : h("span", { class: "meta", text: "Pas encore évalué." }),
       eff.length > 1 ? h("span", { class: "meta", text: evs.length + " évaluations sur la période, efficacité de " + Math.min(...eff) + " à " + Math.max(...eff) + " sur 10" }) : null,
+      t.rhythmLog.filter((r) => r.date >= start).map((r) => h("span", { text: "Rythme changé le " + fmtDate(r.date) + " : " + rhythmText(r) })),
       t.note ? h("span", { class: "meta", text: t.note }) : null));
   });
   return h("section", null, out);
@@ -771,6 +793,7 @@ function mailSummary(start, N) {
   } else lines.push("- Pas de saisie sur la période.");
   vault.treatments.filter((t) => t.start <= TODAY && (!t.end || t.end >= start) && (t.featured || t.target === s.name)).forEach((t) => {
     const takes = t.takes.filter((k) => k >= start), next = nextDueAny(t);
+    t.rhythmLog.filter((r) => r.date >= start).forEach((r) => lines.push("- " + t.name + " : rythme passé de " + rhythmText(r).replace(" → ", " à ") + " le " + fmtDate(r.date)));
     lines.push("- " + t.name + (t.end ? " (arrêté le " + fmtDate(t.end) + ")" : "") + " : " + (takes.length ? plural(takes.length, "prise", "prises") + (takes.length <= 6 ? " (" + takes.map(fmtDate).join(", ") + ")" : "") : "aucune prise notée") + (next ? ", prochaine prévue le " + fmtDate(next) : "") + ".");
     lines[lines.length - 1] = lines[lines.length - 1].replace(/\.\.$/, ".");
   });

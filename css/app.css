@@ -331,3 +331,7 @@ button.removable { padding-right: 12px; }
 .mailbox[open] { display: flex; flex-direction: column; gap: 10px; }
 .mailbox textarea { font-size: 14px; }
 .btn-link { display: inline-flex; align-items: center; justify-content: center; height: 44px; padding: 0 16px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); text-decoration: none; font-weight: 500; }
+
+/* 1.3.0 : rythme toutes les N semaines */
+.weeks-row { display: flex; align-items: center; gap: 10px; }
+.weeks-row input { width: 5.5em; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--ink); font: inherit; font-variant-numeric: tabular-nums; }
