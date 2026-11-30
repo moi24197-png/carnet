@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.4.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -393,6 +393,10 @@ function nextDueAny(t) {
   }
   return null;
 }
+function agoText(k) {
+  const n = daysBetween(k, TODAY);
+  return n <= 0 ? "aujourd'hui" : n === 1 ? "hier" : "il y a " + n + " jours";
+}
 function relDay(k) {
   const n = daysBetween(TODAY, k);
   return n === 0 ? "aujourd'hui" : n === 1 ? "demain" : n > 1 ? "dans " + n + " jours" : "en retard de " + plural(-n, "jour", "jours");
@@ -612,7 +616,12 @@ function renderSuivi() {
   }
 
   const W = Math.max(260, ($("view-suivi").clientWidth || 356) - 26);
-  const L = 24, R = 12, T = 10, PH = 150, PW = W - L - R;
+  // Traitement mis en avant : ses prises sont tracées sur la courbe elle-même.
+  const feat = vault.treatments.find((t) => t.featured && !t.end);
+  const featTakes = feat ? feat.takes.filter((k) => k >= start && k <= TODAY) : [];
+  const featNext = feat ? nextDueAny(feat) : null;
+  const featLate = Boolean(featNext && featNext < TODAY && featNext >= start);
+  const L = 24, R = 12, T = feat ? 24 : 10, PH = 150, PW = W - L - R;
   const x = (i) => L + (N === 1 ? 0 : i * PW / (N - 1)), y = (v) => T + (10 - v) * PH / 9;
   const lanes = [];
   vault.settings.checks.forEach((c) => {
@@ -620,12 +629,12 @@ function renderSuivi() {
     const on = days.filter((k) => state(k) && state(k).on), prev = days.filter((k) => isPreventive(state(k)));
     if (on.length || prev.length) lanes.push({ label: clip(c.label, 40), kind: "marks", days: on, prev });
   });
-  vault.treatments.filter((t) => t.start <= TODAY && (!t.end || t.end >= start)).forEach((t) => lanes.push({ label: "Traitement · " + clip(t.name, 34), kind: "trt",
+  vault.treatments.filter((t) => t.start <= TODAY && (!t.end || t.end >= start)).sort((a, b) => (b === feat) - (a === feat)).forEach((t) => lanes.push({ label: "Traitement · " + clip(t.name, 34), kind: "trt", main: t === feat,
     a: t.start < start ? start : t.start, b: t.end || TODAY, dots: t.takes.filter((k) => k >= start && k <= TODAY),
     changes: t.rhythmLog.map((r) => r.date).filter((k) => k >= start && k <= TODAY) }));
   vault.injuries.filter((j) => j.start <= TODAY && (!j.end || j.end >= start)).forEach((j) => lanes.push({ label: "Blessure · " + clip(j.name, 36), kind: "inj",
     a: j.start < start ? start : j.start, b: j.end || TODAY, dots: j.points.map((p) => p.date).filter((k) => k >= start && k <= TODAY) }));
-  const LY = T + PH + 34, LH = 30, H = lanes.length ? LY + lanes.length * LH : T + PH + 26;
+  const LY = T + PH + 40, LH = 30, H = lanes.length ? LY + lanes.length * LH : T + PH + 26;
 
   const svg = sv("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": vault.settings.name + " sur " + N + " jours. " + summary });
   [1, 4, 7, 10].forEach((v) => {
@@ -636,6 +645,16 @@ function renderSuivi() {
     svg.append(sv("line", { x1: x(tk[0]), x2: x(tk[0]), y1: T + PH, y2: T + PH + 4, stroke: "var(--line)", "stroke-width": 1 }));
     svg.append(sv("text", { x: x(tk[0]), y: T + PH + 17, "text-anchor": tk[1], "font-size": 11, fill: "var(--muted)" }, fmtDate(days[tk[0]])));
   });
+  featTakes.forEach((k) => {
+    const xi = x(idx(k));
+    svg.append(sv("line", { x1: xi, x2: xi, y1: T - 6, y2: T + PH, stroke: "var(--accent)", "stroke-width": 2, "stroke-opacity": 0.45 }));
+    svg.append(sv("circle", { cx: xi, cy: T - 10, r: 5, fill: "var(--accent)" }));
+  });
+  if (featLate) {   // prise prévue mais pas encore notée
+    const xi = x(idx(featNext));
+    svg.append(sv("line", { x1: xi, x2: xi, y1: T - 6, y2: T + PH, stroke: "var(--c-high)", "stroke-width": 2, "stroke-dasharray": "4 4" }));
+    svg.append(sv("circle", { cx: xi, cy: T - 10, r: 4, fill: "var(--surface)", stroke: "var(--c-high)", "stroke-width": 2 }));
+  }
   const cross = sv("line", { y1: T, y2: H - 6, stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "3 3" });
   svg.append(cross);
   const d = curvePath(pts, x, y);
@@ -646,7 +665,7 @@ function renderSuivi() {
   svg.append(ring);
   lanes.forEach((ln, n) => {
     const ty = LY + n * LH, by = ty + 6;
-    svg.append(sv("text", { x: L, y: ty, "font-size": 11, fill: "var(--muted)" }, ln.label));
+    svg.append(sv("text", { x: L, y: ty, "font-size": 11, fill: ln.main ? "var(--ink)" : "var(--muted)", "font-weight": ln.main ? 600 : 400 }, ln.label));
     if (ln.kind === "marks") {
       const w = Math.max(3, PW / N - 1);
       ln.days.forEach((k) => svg.append(sv("rect", { x: x(idx(k)) - w / 2, y: by, width: w, height: 8, rx: 2, fill: "var(--c-high)" })));
@@ -681,8 +700,20 @@ function renderSuivi() {
   const legend = (lanes.length ? "Bandes : durée d'un traitement ou d'une blessure, points : jours de prise ou de suivi. " : "")
     + (hasPrev ? "Rectangle rouge : symptôme noté. Cercle vide : traitement préventif pris sans symptôme. " : "")
     + (lanes.some((ln) => ln.changes && ln.changes.length) ? "Trait vertical : changement de rythme. " : "") + "Touche le graphique pour voir un jour.";
-  root.append(h("h2", null, vault.settings.name, h("small", { text: "10 = le pire" })), h("p", { class: "summary", text: summary }),
-    h("div", { class: "chart-card" }, svg), severityKeys(), h("p", { class: "meta", text: legend }), detail);
+  let featBox = null;
+  if (feat) {
+    const last = lastOf(feat.takes);
+    featBox = h("div", { class: "feat-line" },
+      h("strong", { text: feat.name }), h("span", { class: "meta", text: " · " + freqText(feat).toLowerCase() }), h("br"),
+      h("span", { text: last ? "Dernière prise " + fmtDay(last) + " (" + agoText(last) + ")" : "Aucune prise notée" }),
+      featNext ? h("span", { class: featNext < TODAY ? "late" : "", text: " · prochaine " + fmtDay(featNext) + " (" + relDay(featNext) + ")" }) : null,
+      h("br"), h("span", { class: "meta", text: plural(featTakes.length, "prise", "prises") + " sur la période" }));
+  }
+  const keys = severityKeys();
+  if (feat) keys.append(h("span", { class: "key" }, h("i", { class: "bar-key" }), "Prise de " + feat.name));
+  if (featLate) keys.append(h("span", { class: "key" }, h("i", { class: "bar-key late" }), "Prise prévue non notée"));
+  root.append(h("h2", null, vault.settings.name, h("small", { text: "10 = le pire" })), h("p", { class: "summary", text: summary }), featBox,
+    h("div", { class: "chart-card" }, svg), keys, h("p", { class: "meta", text: legend }), detail);
 
   const listed = pts.slice().reverse();
   if (listed.length) root.append(h("details", { class: "history" }, h("summary", { text: "Toutes les saisies de la période (" + listed.length + ")" }),
