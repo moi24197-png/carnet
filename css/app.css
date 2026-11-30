@@ -341,3 +341,15 @@ button.removable { padding-right: 12px; }
 .feat-line .late { color: var(--high); font-weight: 600; }
 .key i.bar-key { width: 4px; height: 14px; border-radius: 2px; background: var(--accent); }
 .key i.bar-key.late { background: none; border-left: 2px dashed var(--c-high); width: 0; border-radius: 0; }
+
+/* 1.5.0 : effet du rythme */
+.rhythm-stats { display: flex; flex-direction: column; gap: 8px; }
+.rhythm-stats table { font-size: 13px; font-variant-numeric: tabular-nums; }
+.rhythm-stats td:first-child { min-width: 9em; }
+.rhythm-stats table { border-collapse: collapse; width: 100%; }
+.rhythm-stats th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 10px 4px 0; white-space: nowrap; }
+.rhythm-stats td { padding: 5px 10px 5px 0; border-top: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
+.rhythm-stats td:first-child { white-space: normal; }
+.rhythm-stats th { white-space: normal; }
+.rhythm-stats td:first-child { color: var(--muted); min-width: 0; }
+.rhythm-stats td:not(:first-child), .rhythm-stats th:not(:first-child) { text-align: right; }

@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.5.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -596,6 +596,46 @@ function curvePath(pts, x, y) {
   pts.forEach((p) => { d += (prev && p.i - prev.i <= 3 ? "L" : "M") + x(p.i).toFixed(1) + " " + y(p.v).toFixed(1); prev = p; });
   return d;
 }
+/* Effet du rythme du traitement mis en avant : sur tout l'historique, découpé à chaque changement de rythme,
+   note moyenne globale et selon la semaine écoulée depuis la dernière prise. */
+const WEEK_COLS = ["Sem. 1", "Sem. 2", "Sem. 3", "Sem. 4+"];
+function rhythmStats(t) {
+  const takes = t.takes.slice().sort();
+  if (!takes.length) return [];
+  const log = t.rhythmLog.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
+  const segs = [];
+  let from = takes[0], label = log.length ? log[0].from : freqText(t);
+  log.forEach((r) => { if (r.date > from) segs.push({ a: from, b: r.date, label }); if (r.date > from) from = r.date; label = r.to; });
+  segs.push({ a: from, b: addDays(TODAY, 1), label });
+  return segs.map((sg) => {
+    const days = Object.keys(vault.entries).filter((k) => k >= sg.a && k < sg.b && vault.entries[k].score).sort();
+    const weeks = [[], [], [], []];
+    days.forEach((k) => {
+      const prev = takes.filter((x) => x <= k).pop();
+      if (prev) weeks[Math.min(3, Math.floor(daysBetween(prev, k) / 7))].push(vault.entries[k].score);
+    });
+    const vals = days.map((k) => vault.entries[k].score);
+    const avg = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+    return { label: sg.label, a: sg.a, b: addDays(sg.b, -1), n: vals.length, avg: avg(vals),
+      flarePct: vals.length ? Math.round(100 * vals.filter((v) => v >= 7).length / vals.length) : null,
+      weeks: weeks.map((w) => ({ n: w.length, avg: avg(w) })) };
+  });
+}
+function rhythmStatsBlock(t, title) {
+  const rows = rhythmStats(t).filter((r) => r.n > 0);
+  if (!rows.length) return null;
+  const cell = (c) => c.n ? fr1(c.avg) + " (" + c.n + " j)" : "–";
+  return h("section", { class: "rhythm-stats" }, title ? h("h3", { text: title }) : null,
+    h("p", { class: "meta", text: "Note moyenne de " + vault.settings.name.toLowerCase() + " (10 = le pire), sur tout l'historique, par rythme de " + t.name + ". « Sem. 1 » : jours 0 à 6 après une prise, et ainsi de suite." }),
+    // une colonne par rythme, une ligne par indicateur : tient sur un écran de téléphone
+    table([""].concat(rows.map((r) => r.label.replace(/^Toutes les /, "").replace(/^Tous les /, ""))),
+      [["Période"].concat(rows.map((r) => fmtDate(r.a) + " → " + fmtDate(r.b))),
+       ["Jours notés"].concat(rows.map((r) => String(r.n))),
+       ["Moyenne"].concat(rows.map((r) => fr1(r.avg))),
+       ["Jours en poussée"].concat(rows.map((r) => r.flarePct + " %"))]
+        .concat(WEEK_COLS.map((w, i) => [w + " après prise"].concat(rows.map((r) => cell(r.weeks[i])))))),
+    h("p", { class: "meta", text: "Moyennes indicatives : en dessous d'une dizaine de jours notés, une case dit peu de chose. Le nombre de jours est indiqué entre parenthèses." }));
+}
 function renderSuivi() {
   const root = $("suivi"); root.textContent = "";
   if (!vault) return;
@@ -714,6 +754,11 @@ function renderSuivi() {
   if (featLate) keys.append(h("span", { class: "key" }, h("i", { class: "bar-key late" }), "Prise prévue non notée"));
   root.append(h("h2", null, vault.settings.name, h("small", { text: "10 = le pire" })), h("p", { class: "summary", text: summary }), featBox,
     h("div", { class: "chart-card" }, svg), keys, h("p", { class: "meta", text: legend }), detail);
+
+  if (feat) {
+    const block = rhythmStatsBlock(feat, null);
+    if (block) root.append(h("h2", { text: "Effet du rythme de " + feat.name }), block);
+  }
 
   const listed = pts.slice().reverse();
   if (listed.length) root.append(h("details", { class: "history" }, h("summary", { text: "Toutes les saisies de la période (" + listed.length + ")" }),
@@ -890,9 +935,12 @@ function renderRecap() {
       h("span", { id: "recap-to-line", text: rc.to ? "Pour : " + rc.to : "" }),
       h("span", { text: "Du " + fmtFull(start) + " au " + fmtFull(TODAY) + " (" + N + " jours)" }),
       h("span", { class: "meta", text: "Établi le " + fmtFull(TODAY) + " à partir des saisies quotidiennes du patient. Note quotidienne : 1 = aucun symptôme, 10 = poussée sévère. Douleur et gêne : 0 = aucune, 10 = maximale. Efficacité : 10 = très efficace." })));
+  const featT = vault.treatments.find((t) => t.featured);
+  const featBlock = featT && rc.mode !== "injuries" ? rhythmStatsBlock(featT, "Effet du rythme de " + featT.name) : null;
   if (rc.mode === "main") doc.append(mainSection(start, N, W, true), trtSection(treatments.filter((t) => injNames.indexOf(t.target) < 0), start));
   else if (rc.mode === "injuries") doc.append(injSection(injuries, start, true), trtSection(treatments.filter((t) => injNames.indexOf(t.target) >= 0), start));
   else doc.append(mainSection(start, N, W, false), injSection(injuries, start, false), trtSection(treatments, start));
+  if (featBlock) doc.append(featBlock);
   root.append(doc);
 }
 
