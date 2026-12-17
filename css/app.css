@@ -353,3 +353,6 @@ button.removable { padding-right: 12px; }
 .rhythm-stats th { white-space: normal; }
 .rhythm-stats td:first-child { color: var(--muted); min-width: 0; }
 .rhythm-stats td:not(:first-child), .rhythm-stats th:not(:first-child) { text-align: right; }
+/* Saisie a posteriori d'un jour passé */
+.notice.past { padding: 10px 12px; border: 1px solid var(--accent); border-radius: 12px; color: var(--ink); font-size: 14px; }
+#day-edit { align-self: flex-start; margin-top: 4px; }

@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.5.0";
+const APP_VERSION = "1.6.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -169,9 +169,12 @@ function historyBlock(title, rows) {
 
 /* ---------- Matin ---------- */
 let score = null;
-const ui = { view: "matin", injNew: false, pointFor: null, trtNew: false, evalFor: null, freqFor: null,
+const ui = { view: "matin", entryDay: null, injNew: false, pointFor: null, trtNew: false, evalFor: null, freqFor: null,
   period: 30, selDay: null, recap: { mode: "main", days: 90, since: null, to: "" } };
 
+// Jour en cours de saisie : aujourd'hui, ou un jour passé rempli a posteriori depuis l'onglet Suivi.
+const entryDay = () => ui.entryDay || TODAY;
+const isPast = () => entryDay() !== TODAY;
 function setStatus(msg, err) { const s = $("status"); s.textContent = msg; s.className = "status" + (err ? " err" : ""); }
 function setScore(v) {
   score = v;
@@ -208,7 +211,7 @@ function buildChecks(entryChecks) {
     // Un contrôle peut être lié à un traitement : sa réponse « pris » note alors la prise de ce traitement,
     // qui n'apparaît plus en double dans « Traitements du jour ».
     const linked = linkedTreatment(c);
-    const takenToday = linked && linked.takes.indexOf(TODAY) >= 0;
+    const takenToday = linked && linked.takes.indexOf(entryDay()) >= 0;
     // Avec « Non », la question devient celle d'une prise préventive (traitement pris sans que le symptôme soit apparu).
     const ttt = c.askTreatment ? chipInput("check-" + i + "-ttt", ["Oui", "Pas encore"], { initial: [takenToday ? "Oui" : prev.ttt] }) : null;
     const question = h("span");
@@ -229,7 +232,7 @@ function readChecks() {
   checkInputs.forEach((c) => {
     const v = c.yn.get();
     if (v) out[c.id] = { on: v === "Oui", ttt: c.ttt ? c.ttt.get() : null };
-    if (v && c.linked && c.ttt && c.ttt.get()) setTake(c.linked, TODAY, c.ttt.get() === "Oui");
+    if (v && c.linked && c.ttt && c.ttt.get()) setTake(c.linked, entryDay(), c.ttt.get() === "Oui");
   });
   return out;
 }
@@ -250,12 +253,19 @@ function buildMorning() {
   const s = vault.settings;
   $("main-name").textContent = s.name;
   // les étiquettes cochées un jour puis retirées des réglages restent affichées pour ce jour-là
-  const today = vault.entries[TODAY] || {};
+  const D = entryDay(), past = isPast(), today = vault.entries[D] || {};
   const extra = (list, chosen) => list.concat((chosen || []).filter((x) => list.indexOf(x) < 0));
   fillChips("zones", extra(s.zones, today.zones));
   fillChips("triggers", extra(s.triggers, today.triggers));
-  fillForm(vault.entries[TODAY]);
-  $("save").textContent = vault.entries[TODAY] ? "Mettre à jour la saisie" : "Enregistrer la journée";
+  fillForm(vault.entries[D]);
+  $("save").textContent = past ? (vault.entries[D] ? "Mettre à jour ce jour" : "Enregistrer ce jour")
+    : vault.entries[D] ? "Mettre à jour la saisie" : "Enregistrer la journée";
+  const banner = $("past-banner"); banner.textContent = ""; banner.hidden = !past;
+  if (past) banner.append("Saisie a posteriori du " + keyDate(D).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" })
+    + (vault.entries[D] ? ", déjà notée : tu la modifies. " : ". "),
+    h("button", { type: "button", class: "link inline", text: "Revenir à aujourd'hui", onclick: () => switchView("matin") }));
+  $("h-sleep").firstChild.textContent = past ? "Sommeil de la nuit précédente " : "Sommeil de la nuit ";
+  $("h-today-trt").firstChild.textContent = past ? "Pris ce jour-là " : "Traitements du jour ";
   renderWeek();
   renderFeatured();
   renderTodayTrt();
@@ -275,7 +285,7 @@ function renderWeek() {
 function renderBackupNudge() {
   const n = $("backup-nudge"), count = Object.keys(vault.entries).length;
   const age = vault.lastBackup ? daysBetween(vault.lastBackup, TODAY) : null;
-  const show = count >= 7 && (age === null || age >= BACKUP_REMINDER_DAYS);
+  const show = !isPast() && count >= 7 && (age === null || age >= BACKUP_REMINDER_DAYS);
   n.hidden = !show;
   n.textContent = "";
   if (show) n.append(age === null ? "Aucune sauvegarde pour l'instant. " : "Dernière sauvegarde il y a " + age + " jours. ",
@@ -443,7 +453,7 @@ function freqForm(t) {
 }
 function renderFeatured() {
   const root = $("featured"); root.textContent = "";
-  const t = vault && vault.treatments.find((x) => x.featured && !x.end);
+  const t = vault && !isPast() && vault.treatments.find((x) => x.featured && !x.end);   // jour passé : il rejoint la liste ci-dessous
   root.hidden = !t;
   if (!t) return;
   const next = nextDueAny(t), taken = t.takes.indexOf(TODAY) >= 0, late = Boolean(next && next < TODAY);
@@ -458,6 +468,7 @@ function renderFeatured() {
 function renderTodayTrt() {
   const root = $("today-trt"); root.textContent = "";
   const hidden = vault ? linkedIds() : [];
+  if (vault && isPast()) return renderPastTrt(hidden);
   const list = vault ? vault.treatments.filter((t) => !t.end && !t.featured && hidden.indexOf(t.id) < 0) : [];
   $("today-trt-section").hidden = !list.length;
   list.slice().sort((a, b) => isDue(b, TODAY) - isDue(a, TODAY)).forEach((t, i) => {
@@ -468,6 +479,20 @@ function renderTodayTrt() {
       h("div", { class: "take-text" }, h("strong", { text: t.name }), h("span", { class: "meta", text: when + (t.dose ? " · " + t.dose : "") })),
       h("div", { class: "chips" }, h("button", { type: "button", id: "take-today-" + i, "aria-pressed": taken ? "true" : "false", text: taken ? "Pris" : "Marquer pris",
         onclick: () => { setTake(t, TODAY, !taken); save(renderTodayTrt); } }))));
+  });
+}
+// Jour passé : tous les traitements en cours ce jour-là, traitement mis en avant compris, cochables pour ce jour.
+function renderPastTrt(hidden) {
+  const root = $("today-trt"), D = entryDay();
+  const list = vault.treatments.filter((t) => t.start <= D && (!t.end || t.end >= D) && hidden.indexOf(t.id) < 0)
+    .sort((a, b) => Boolean(b.featured) - Boolean(a.featured));
+  $("today-trt-section").hidden = !list.length;
+  list.forEach((t, i) => {
+    const taken = t.takes.indexOf(D) >= 0;
+    root.append(h("div", { class: "take-row" },
+      h("div", { class: "take-text" }, h("strong", { text: t.name }), h("span", { class: "meta", text: freqText(t) + (t.dose ? " · " + t.dose : "") })),
+      h("div", { class: "chips" }, h("button", { type: "button", id: "take-today-" + i, "aria-pressed": taken ? "true" : "false", text: taken ? "Pris" : "Marquer pris",
+        onclick: () => { setTake(t, D, !taken); save(renderTodayTrt); } }))));
   });
 }
 function treatmentTargets() {
@@ -579,6 +604,7 @@ function dayDetail(k) {
     if (e.triggers && e.triggers.length) rows.push(h("p", { class: "meta", text: "Déclencheurs : " + e.triggers.join(", ") }));
     checksText(e).forEach((t) => rows.push(h("p", { class: "meta", text: t })));
     if (e.note) rows.push(h("p", { class: "meta", text: "Note : " + e.note }));
+    if (e.savedAt && dayKey(new Date(e.savedAt)) > k) rows.push(h("p", { class: "meta", text: ("Saisi a posteriori le " + fmtDate(dayKey(new Date(e.savedAt))) + ".").replace("..", ".") }));
   } else rows.push(h("p", { class: "meta", text: "Pas de saisie ce jour-là." }));
   const taken = vault.treatments.filter((t) => t.takes.indexOf(k) >= 0).map((t) => t.name);
   if (taken.length) rows.push(h("p", { class: "meta", text: "Pris : " + taken.join(", ") }));
@@ -646,6 +672,17 @@ function renderSuivi() {
   if (!ui.selDay || ui.selDay < start) ui.selDay = pts.length ? lastOf(pts).k : TODAY;
 
   root.append(h("button", { type: "button", class: "ghost wide", id: "recap-open", text: "Préparer un récap de consultation", onclick: () => switchView("recap") }));
+  const yesterday = addDays(TODAY, -1);
+  // ouverture et date gardées si l'écran se redessine (clavier ou sélecteur de date qui redimensionne la page)
+  const pastDate = h("input", { type: "date", id: "past-date", value: ui.pastDate && ui.pastDate < TODAY ? ui.pastDate : yesterday, max: yesterday,
+    "aria-label": "Jour passé à saisir", onchange: () => { ui.pastDate = pastDate.value; } });
+  const pastBox = h("details", { class: "history", id: "past-add" }, h("summary", { text: "Ajouter un jour passé" }),
+    h("p", { class: "meta", text: "Pour noter après coup un jour où tu n'as pas fait la saisie (ou corriger un jour déjà noté). Tu peux aussi toucher un jour sur le graphique." }),
+    h("div", { class: "add-row" }, pastDate, h("button", { type: "button", id: "past-go", text: "Saisir ce jour",
+      onclick: () => { if (pastDate.value && pastDate.value < TODAY) openPastDay(pastDate.value); } })));
+  pastBox.open = Boolean(ui.pastOpen);
+  pastBox.addEventListener("toggle", () => { ui.pastOpen = pastBox.open; });
+  root.append(pastBox);
   root.append(h("div", { class: "chips" }, PERIODS.map((per, i) => h("button", { type: "button", id: "per-" + i, text: per[0],
     "aria-pressed": per[1] === N ? "true" : "false", onclick: () => { ui.period = per[1]; ui.selDay = null; renderSuivi(); } }))));
 
@@ -726,6 +763,7 @@ function renderSuivi() {
     if (e && e.score) { ring.setAttribute("cx", x(i)); ring.setAttribute("cy", y(e.score)); ring.removeAttribute("visibility"); }
     else ring.setAttribute("visibility", "hidden");
     detail.textContent = ""; detail.append(...dayDetail(k));
+    if (k < TODAY) detail.append(h("button", { type: "button", class: "ghost small", id: "day-edit", text: e && e.score ? "Modifier ce jour" : "Ajouter une saisie pour ce jour", onclick: () => openPastDay(k) }));
   }
   function pick(ev) {
     const box = svg.getBoundingClientRect();
@@ -1067,14 +1105,15 @@ function renderSettings() {
 /* ---------- Navigation ---------- */
 const VIEWS = ["matin", "blessures", "traitements", "suivi", "recap", "reglages"];
 const TAB_OF = { recap: "suivi" };
-function switchView(name) {
+function switchView(name, keepDay) {
   ui.view = name;
+  if (!keepDay) ui.entryDay = null;
   VIEWS.forEach((v) => { $("view-" + v).hidden = v !== name; });
   ["matin", "blessures", "traitements", "suivi"].forEach((v) => {
     if (v === (TAB_OF[name] || name)) $("tab-" + v).setAttribute("aria-current", "page"); else $("tab-" + v).removeAttribute("aria-current");
   });
   $("savebar").hidden = name !== "matin";
-  $("today-title").textContent = name === "matin" ? capitalize(now.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }))
+  $("today-title").textContent = name === "matin" ? capitalize((isPast() ? keyDate(entryDay()) : now).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" }))
     : { blessures: "Blessures", traitements: "Traitements", suivi: "Suivi", recap: "Récap de consultation", reglages: "Réglages" }[name];
   if (name === "matin") buildMorning();
   if (name === "blessures") renderInjuries();
@@ -1083,6 +1122,15 @@ function switchView(name) {
   if (name === "recap") renderRecap();
   if (name === "reglages") renderSettings();
   window.scrollTo(0, 0);
+}
+
+// Ouvre l'écran de saisie sur un jour passé (le même formulaire que le matin), depuis l'onglet Suivi.
+function openPastDay(k) {
+  ui.entryDay = k < TODAY ? k : null; ui.pastOpen = false; ui.pastDate = null;
+  switchView("matin", true);
+  $("tab-suivi").setAttribute("aria-current", "page"); $("tab-matin").removeAttribute("aria-current");
+  const e = vault.entries[k];
+  setStatus(e ? "Saisie de ce jour enregistrée le " + fmtDate(dayKey(new Date(e.savedAt))) + " à " + hhmm(e.savedAt) + "." : "");
 }
 
 /* ---------- Verrouillage ---------- */
@@ -1132,7 +1180,7 @@ function showCode(code, sub, statusAfter) {
 function lock(message) {
   key = null; wraps = null; vault = null; showingCode = false;
   if (pendingRaw) { pendingRaw.fill(0); pendingRaw = null; }
-  Object.assign(ui, { injNew: false, trtNew: false, pointFor: null, evalFor: null, freqFor: null, selDay: null, period: 30 });
+  Object.assign(ui, { entryDay: null, injNew: false, trtNew: false, pointFor: null, evalFor: null, freqFor: null, selDay: null, period: 30 });
   ui.recap = { mode: "main", days: 90, since: null, to: "" };
   ["zones", "triggers", "checks", "inj-new", "injuries-list", "trt-new", "treatments-list", "today-trt", "suivi", "recap", "reglages", "code-value", "week"].forEach((id) => { $(id).textContent = ""; });
   $("note").value = ""; setScore(null); setStatus("");
@@ -1260,9 +1308,15 @@ function init() {
   $("save").addEventListener("click", async () => {
     if (!vault) return;
     if (!score) { setStatus("Choisis d'abord une note de 1 à 10.", true); $("score-5").scrollIntoView({ block: "center", behavior: "smooth" }); return; }
-    const entry = readForm();
-    vault.entries[TODAY] = entry;
+    const D = entryDay(), entry = readForm();
+    vault.entries[D] = entry;
     try { await persist(); } catch (e) { setStatus("L'enregistrement a échoué : l'espace de stockage est peut-être plein.", true); return; }
+    if (D !== TODAY) {   // jour passé : retour au suivi, sur ce jour
+      const age = daysBetween(D, TODAY), per = PERIODS.find((x) => x[1] > age);
+      if (per && per[1] > ui.period) ui.period = per[1];
+      ui.selDay = D; switchView("suivi");
+      return;
+    }
     renderWeek(); renderBackupNudge();
     setStatus("Enregistré et chiffré à " + hhmm(entry.savedAt) + ".");
     $("save").textContent = "Mettre à jour la saisie";
