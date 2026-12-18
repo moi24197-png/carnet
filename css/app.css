@@ -356,3 +356,17 @@ button.removable { padding-right: 12px; }
 /* Saisie a posteriori d'un jour passé */
 .notice.past { padding: 10px 12px; border: 1px solid var(--accent); border-radius: 12px; color: var(--ink); font-size: 14px; }
 #day-edit { align-self: flex-start; margin-top: 4px; }
+/* Tendance sur les périodes longues */
+.trend { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.trend p { margin: 0; }
+.trend-head { font-size: 15px; }
+.trend-head .good { color: var(--calm); }
+.trend-head .bad { color: var(--high); }
+.trend-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.trend-row { display: grid; grid-template-columns: 1fr 2.2em; grid-template-areas: "lbl val" "track track" "meta meta"; gap: 2px 8px; font-size: 13px; }
+.trend-row .lbl { grid-area: lbl; }
+.trend-row .val { grid-area: val; text-align: right; font-weight: 600; }
+.trend-row .track { grid-area: track; height: 8px; background: var(--chip); border-radius: 4px; overflow: hidden; }
+.trend-row .track i { display: block; height: 100%; background: var(--sev); border-radius: 4px; }
+.trend-row .meta { grid-area: meta; }
+.key i.trend-key { width: 16px; height: 3px; border-radius: 2px; background: var(--ink); }

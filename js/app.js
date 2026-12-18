@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.6.0";
+const APP_VERSION = "1.7.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -582,7 +582,60 @@ function renderTreatments() {
 }
 
 /* ---------- Suivi : courbe, traitements et blessures sur le même axe de temps ---------- */
-const PERIODS = [["30 jours", 30], ["90 jours", 90], ["1 an", 365]];
+const PERIODS = [["30 jours", 30], ["60 jours", 60], ["90 jours", 90], ["1 an", 365]];
+const LONG = 60;   // à partir de 60 jours, le graphique montre la tendance plutôt que chaque jour
+/* Tendance sur les périodes longues : moyenne glissante, comparaison début / fin, moyennes par semaine ou par mois. */
+function rollingMean(days, N) {
+  const w = N > 120 ? 14 : 7, need = Math.ceil(w / 2), out = [];
+  for (let i = 0; i < N; i++) {
+    const vals = [];
+    for (let j = Math.max(0, i - w + 1); j <= i; j++) { const e = vault.entries[days[j]]; if (e && e.score) vals.push(e.score); }
+    if (vals.length >= need) out.push({ i, v: vals.reduce((a, b) => a + b, 0) / vals.length });
+  }
+  return { w, pts: out };
+}
+function trendInfo(days, N) {
+  // on part de la première saisie de la période, pour qu'un carnet récent ait aussi une tendance sur « 1 an »
+  const first0 = days.findIndex((k) => (vault.entries[k] || {}).score);
+  if (first0 > 0) { days = days.slice(first0); N = days.length; }
+  const third = Math.floor(N / 3), part = (a, b) => days.slice(a, b).map((k) => (vault.entries[k] || {}).score).filter(Boolean);
+  const first = part(0, third), last = part(N - third, N);
+  const avg = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  if (first.length < 3 || last.length < 3) return { text: "Pas encore assez de saisies au début et à la fin de la période pour dégager une tendance.", cls: "" };
+  const a = avg(first), b = avg(last), diff = b - a;
+  const word = Math.abs(diff) < 0.5 ? "stable" : diff < 0 ? (diff <= -1.5 ? "nette amélioration" : "amélioration") : (diff >= 1.5 ? "nette dégradation" : "dégradation");
+  const cls = Math.abs(diff) < 0.5 ? "" : diff < 0 ? "good" : "bad";
+  return { word, cls, text: "Moyenne " + fr1(a) + " sur le premier tiers (" + fmtDate(days[0]) + " → " + fmtDate(days[third - 1]) + "), " + fr1(b) + " sur le dernier tiers (" + fr1(diff).replace("-", "−").replace(/^(?!−)/, "+") + ")." };
+}
+function trendBlocks(days, N) {
+  // par semaine jusqu'à 90 jours, par mois au-delà ; la plus récente en premier
+  const groups = [], byMonth = N > 120;
+  days.forEach((k) => {
+    const id = byMonth ? k.slice(0, 7) : Math.floor(daysBetween(k, TODAY) / 7);
+    let g = groups.find((x) => x.id === id);
+    if (!g) { g = { id, a: k, b: k, vals: [] }; groups.push(g); }
+    g.b = k; const e = vault.entries[k]; if (e && e.score) g.vals.push(e.score);
+  });
+  while (groups.length > 1 && !groups[0].vals.length) groups.shift();   // pas de lignes vides avant la première saisie
+  return groups.reverse().map((g) => {
+    const n = g.vals.length, avg = n ? g.vals.reduce((x, y) => x + y, 0) / n : null;
+    const label = byMonth ? capitalize(keyDate(g.a).toLocaleDateString("fr-FR", { month: "long", year: "numeric" })) : fmtDate(g.a) + " → " + fmtDate(g.b);
+    return { label, n, avg, flare: g.vals.filter((v) => v >= 7).length };
+  });
+}
+function trendSection(days, N) {
+  const tr = trendInfo(days, N), rows = trendBlocks(days, N), byMonth = N > 120;
+  const max = 10;
+  return h("section", { class: "trend" },
+    h("p", { class: "trend-head" }, "Tendance : ", h("strong", { class: tr.cls, text: tr.word || "indéterminée" })),
+    h("p", { class: "meta", text: tr.text }),
+    h("details", { class: "history" }, h("summary", { text: byMonth ? "Moyenne par mois" : "Moyenne par semaine" }),
+      h("div", { class: "trend-rows" }, rows.map((r) => h("div", { class: "trend-row" },
+        h("span", { class: "lbl", text: r.label }),
+        h("span", { class: "track" }, r.n ? h("i", { class: sevClass(Math.round(r.avg)), style: "width:" + (r.avg / max * 100).toFixed(0) + "%" }) : null),
+        h("span", { class: "val", text: r.n ? fr1(r.avg) : "–" }),
+        h("span", { class: "meta", text: r.n ? plural(r.n, "jour", "jours") + (r.flare ? " · " + r.flare + " en poussée" : "") : "aucune saisie" }))))));
+}
 const checkLabel = (id) => (vault.settings.checks.find((c) => c.id === id) || {}).label;
 const isPreventive = (c) => Boolean(c && !c.on && c.ttt === "Oui");
 function checksText(e) {
@@ -734,10 +787,18 @@ function renderSuivi() {
   }
   const cross = sv("line", { y1: T, y2: H - 6, stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "3 3" });
   svg.append(cross);
-  const d = curvePath(pts, x, y);
-  if (d) svg.append(sv("path", { d, fill: "none", stroke: "var(--muted)", "stroke-opacity": 0.55, "stroke-width": 1.5, "stroke-linejoin": "round", "stroke-linecap": "round" }));
-  const r = N <= 30 ? 4 : N <= 90 ? 3 : 2;
-  pts.forEach((p) => svg.append(sv("circle", { cx: x(p.i), cy: y(p.v), r, fill: sevColor(p.v), stroke: "var(--surface)", "stroke-width": N <= 30 ? 2 : 0 })));
+  const long = N >= LONG, roll = long ? rollingMean(days, N) : null;
+  if (long) {
+    // jours en points discrets, tendance en trait épais (moyenne glissante, interrompue s'il manque trop de jours)
+    pts.forEach((p) => svg.append(sv("circle", { cx: x(p.i), cy: y(p.v), r: N <= 90 ? 2.5 : 1.8, fill: sevColor(p.v), "fill-opacity": 0.4 })));
+    let rd = "", prev = null;
+    roll.pts.forEach((p) => { rd += (prev && p.i - prev.i === 1 ? "L" : "M") + x(p.i).toFixed(1) + " " + y(p.v).toFixed(1); prev = p; });
+    if (rd) svg.append(sv("path", { d: rd, fill: "none", stroke: "var(--ink)", "stroke-width": 3, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  } else {
+    const d = curvePath(pts, x, y);
+    if (d) svg.append(sv("path", { d, fill: "none", stroke: "var(--muted)", "stroke-opacity": 0.55, "stroke-width": 1.5, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    pts.forEach((p) => svg.append(sv("circle", { cx: x(p.i), cy: y(p.v), r: 4, fill: sevColor(p.v), stroke: "var(--surface)", "stroke-width": 2 })));
+  }
   const ring = sv("circle", { r: 6.5, fill: "none", stroke: "var(--ink)", "stroke-width": 2 });
   svg.append(ring);
   lanes.forEach((ln, n) => {
@@ -788,10 +849,12 @@ function renderSuivi() {
       h("br"), h("span", { class: "meta", text: plural(featTakes.length, "prise", "prises") + " sur la période" }));
   }
   const keys = severityKeys();
+  if (long) keys.append(h("span", { class: "key" }, h("i", { class: "trend-key" }), "Moyenne sur " + roll.w + " jours"));
   if (feat) keys.append(h("span", { class: "key" }, h("i", { class: "bar-key" }), "Prise de " + feat.name));
   if (featLate) keys.append(h("span", { class: "key" }, h("i", { class: "bar-key late" }), "Prise prévue non notée"));
-  root.append(h("h2", null, vault.settings.name, h("small", { text: "10 = le pire" })), h("p", { class: "summary", text: summary }), featBox,
-    h("div", { class: "chart-card" }, svg), keys, h("p", { class: "meta", text: legend }), detail);
+  root.append(...[h("h2", null, vault.settings.name, h("small", { text: "10 = le pire" })), h("p", { class: "summary", text: summary }),
+    long ? trendSection(days, N) : null, featBox,
+    h("div", { class: "chart-card" }, svg), keys, h("p", { class: "meta", text: legend }), detail].filter(Boolean));   // un bloc absent (null) ne doit pas s'afficher en texte
 
   if (feat) {
     const block = rhythmStatsBlock(feat, null);
