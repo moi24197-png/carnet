@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.7.0";
+const APP_VERSION = "1.8.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -605,7 +605,14 @@ function trendInfo(days, N) {
   const a = avg(first), b = avg(last), diff = b - a;
   const word = Math.abs(diff) < 0.5 ? "stable" : diff < 0 ? (diff <= -1.5 ? "nette amélioration" : "amélioration") : (diff >= 1.5 ? "nette dégradation" : "dégradation");
   const cls = Math.abs(diff) < 0.5 ? "" : diff < 0 ? "good" : "bad";
-  return { word, cls, text: "Moyenne " + fr1(a) + " sur le premier tiers (" + fmtDate(days[0]) + " → " + fmtDate(days[third - 1]) + "), " + fr1(b) + " sur le dernier tiers (" + fr1(diff).replace("-", "−").replace(/^(?!−)/, "+") + ")." };
+  return { word, a, b, cls, text: "Moyenne " + fr1(a) + " sur le premier tiers (" + fmtDate(days[0]) + " → " + fmtDate(days[third - 1]) + "), " + fr1(b) + " sur le dernier tiers (" + fr1(diff).replace("-", "−").replace(/^(?!−)/, "+") + ")." };
+}
+// Tendance des 60 derniers jours, en une ligne : partagée après la saisie du matin (vers un widget ou une autre appli).
+function trendLine() {
+  const days = [];
+  for (let i = 59; i >= 0; i--) days.push(addDays(TODAY, -i));
+  const tr = trendInfo(days, 60);
+  return tr.word ? tr.word + " (moyenne " + fr1(tr.a) + " → " + fr1(tr.b) + ")" : "pas encore assez de saisies";
 }
 function trendBlocks(days, N) {
   // par semaine jusqu'à 90 jours, par mois au-delà ; la plus récente en premier
@@ -1381,6 +1388,8 @@ function init() {
       return;
     }
     renderWeek(); renderBackupNudge();
+    const tendance = trendLine();
+    if (navigator.share) navigator.share({ text: "Tendance 60 j : " + tendance }).catch(() => { /* partage annulé : rien à faire */ });
     setStatus("Enregistré et chiffré à " + hhmm(entry.savedAt) + ".");
     $("save").textContent = "Mettre à jour la saisie";
   });
