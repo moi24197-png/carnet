@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.9.0";
+const APP_VERSION = "1.9.1";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -658,7 +658,7 @@ async function shareToWidget(text, done) {
     await navigator.clipboard.writeText(text); done("Partage indisponible : message copié, colle-le dans le widget.");
   } catch (e) {
     if (e && e.name === "AbortError") done("Partage annulé.");
-    else { try { await navigator.clipboard.writeText(text); done("Partage impossible : message copié dans le presse-papiers."); } catch (e2) { done("Partage impossible sur cet appareil.", true); } }
+    else { try { await navigator.clipboard.writeText(text); done("Partage refusé par le téléphone (" + ((e && e.name) || "erreur") + ") : message copié dans le presse-papiers."); } catch (e2) { done("Partage impossible sur cet appareil.", true); } }
   }
 }
 function renderWidgetBtn() {
