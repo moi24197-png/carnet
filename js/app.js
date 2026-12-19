@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.9.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -270,6 +270,7 @@ function buildMorning() {
   renderFeatured();
   renderTodayTrt();
   renderBackupNudge();
+  renderWidgetBtn();
 }
 function renderWeek() {
   const week = $("week"); week.textContent = "";
@@ -607,12 +608,80 @@ function trendInfo(days, N) {
   const cls = Math.abs(diff) < 0.5 ? "" : diff < 0 ? "good" : "bad";
   return { word, a, b, cls, text: "Moyenne " + fr1(a) + " sur le premier tiers (" + fmtDate(days[0]) + " → " + fmtDate(days[third - 1]) + "), " + fr1(b) + " sur le dernier tiers (" + fr1(diff).replace("-", "−").replace(/^(?!−)/, "+") + ")." };
 }
-// Tendance des 60 derniers jours, en une ligne : partagée après la saisie du matin (vers un widget ou une autre appli).
-function trendLine() {
+/* ---------- Widget ----------
+   Le widget ne lit rien : l'appli lui envoie une ligne courte par le partage Android (Web Share API, champ text seul).
+   La ligne est construite en mémoire au moment du partage, à partir du réglage « Ce que je partage au widget »,
+   et n'est jamais enregistrée. Aucun réseau. Format : CARNET1 · date · fait|à faire · série N · jours 0101… · discret|visible · lien … · tendance : … */
+const WIDGET_LEVELS = [["Rien", "none"], ["État du jour seulement", "today"], ["+ série et cases", "streak"], ["+ tendance", "trend"]];
+const WIDGET_DAYS = 70;
+const widgetCfg = () => Object.assign({ level: "today", discreet: false }, vault.settings.widget || {});
+const filled = (k) => Boolean((vault.entries[k] || {}).score);
+function widgetStreak() {
+  // jours consécutifs remplis jusqu'à aujourd'hui ; si aujourd'hui n'est pas encore fait, la série court jusqu'à hier
+  let k = filled(TODAY) ? TODAY : addDays(TODAY, -1), n = 0;
+  while (filled(k)) { n++; k = addDays(k, -1); }
+  return n;
+}
+function widgetDays() {
+  // du plus ancien au jour même, sans remonter avant la première saisie du carnet
+  const keys = Object.keys(vault.entries).filter((k) => vault.entries[k].score).sort();
+  const span = keys.length ? Math.min(WIDGET_DAYS, daysBetween(keys[0], TODAY) + 1) : 1;
+  let out = "";
+  for (let i = span - 1; i >= 0; i--) out += filled(addDays(TODAY, -i)) ? "1" : "0";
+  return out;
+}
+function widgetTrend() {
+  // une phrase de synthèse, sans chiffre de santé ni nom d'affection
   const days = [];
   for (let i = 59; i >= 0; i--) days.push(addDays(TODAY, -i));
   const tr = trendInfo(days, 60);
-  return tr.word ? tr.word + " (moyenne " + fr1(tr.a) + " → " + fr1(tr.b) + ")" : "pas encore assez de saisies";
+  if (!tr.word) return null;
+  const phrase = { "stable": "symptômes stables sur 60 jours", "amélioration": "symptômes en amélioration sur 60 jours",
+    "nette amélioration": "symptômes en nette amélioration sur 60 jours", "dégradation": "symptômes en hausse sur 60 jours",
+    "nette dégradation": "symptômes en nette hausse sur 60 jours" }[tr.word];
+  return phrase.replace(/[\r\n·]+/g, " ").slice(0, 300);
+}
+function widgetMessage() {
+  const c = widgetCfg();
+  if (c.level === "none") return null;
+  const f = ["CARNET1", TODAY, filled(TODAY) ? "fait" : "à faire"];
+  if (!c.discreet && (c.level === "streak" || c.level === "trend")) f.push("série " + widgetStreak(), "jours " + widgetDays());
+  f.push(c.discreet ? "discret" : "visible");
+  if (location.protocol === "https:") f.push("lien " + location.origin + location.pathname + "#matin");
+  const tr = !c.discreet && c.level === "trend" ? widgetTrend() : null;
+  if (tr) f.push("tendance : " + tr);   // toujours en dernier
+  return f.join(" · ");
+}
+async function shareToWidget(text, done) {
+  try {
+    if (navigator.share) { await navigator.share({ text }); done("Envoyé au widget."); return; }
+    await navigator.clipboard.writeText(text); done("Partage indisponible : message copié, colle-le dans le widget.");
+  } catch (e) {
+    if (e && e.name === "AbortError") done("Partage annulé.");
+    else { try { await navigator.clipboard.writeText(text); done("Partage impossible : message copié dans le presse-papiers."); } catch (e2) { done("Partage impossible sur cet appareil.", true); } }
+  }
+}
+function renderWidgetBtn() {
+  const b = $("widget-update");
+  b.hidden = !vault || isPast() || !filled(TODAY) || widgetCfg().level === "none";
+}
+function widgetSection() {
+  const s = vault.settings, c = widgetCfg();
+  const set = (patch) => { s.widget = Object.assign(c, patch); save(renderSettings); };
+  const msg = h("p", { class: "status", "aria-live": "polite" });
+  const done = (t, err) => { msg.textContent = t; msg.className = "status" + (err ? " err" : ""); };
+  const preview = widgetMessage();
+  const disc = h("input", { type: "checkbox", id: "set-widget-discreet", checked: c.discreet, onchange: () => set({ discreet: disc.checked }) });
+  return h("section", null, h("h2", null, "Widget", h("small", { text: "rien ne passe par un serveur" })),
+    h("p", { class: "meta", text: "Le widget ne lit pas le carnet : c'est toi qui lui envoies une ligne courte par le partage du téléphone. Choisis ce qu'elle contient." }),
+    field("Ce que je partage au widget", null, h("div", { class: "chips" }, WIDGET_LEVELS.map((l, i) => h("button", { type: "button", id: "set-widget-" + i, text: l[0],
+      "aria-pressed": c.level === l[1] ? "true" : "false", onclick: () => set({ level: l[1] }) })))),
+    h("label", { class: "check" }, disc, "Mode discret : le widget n'affiche que l'état du jour (fait ou à faire)"),
+    preview ? h("p", { class: "meta widget-preview", id: "widget-preview", text: preview }) : null,
+    h("div", { class: "row" },
+      preview ? h("button", { type: "button", class: "primary slim", id: "set-widget-update", text: "Mettre à jour le widget", onclick: () => shareToWidget(widgetMessage(), done) }) : null,
+      h("button", { type: "button", class: "ghost", id: "set-widget-clear", text: "Effacer du widget", onclick: () => shareToWidget("CARNET1 · effacer", done) })),
+    msg);
 }
 function trendBlocks(days, N) {
   // par semaine jusqu'à 90 jours, par mois au-delà ; la plus récente en premier
@@ -1128,6 +1197,8 @@ function renderSettings() {
       h("div", { class: "row" }, h("button", { type: "submit", class: "primary slim", text: "Ajouter le contrôle" }))),
     h("p", { class: "meta", text: "Retirer un contrôle le masque des prochaines saisies. Les jours déjà notés restent dans le carnet." })));
 
+  root.append(widgetSection());
+
   const mail = h("input", { type: "email", id: "set-mail", maxlength: "120", placeholder: "adresse@exemple.fr", value: s.doctorEmail || null, autocomplete: "off" });
   root.append(h("section", null, h("h2", null, "Mail au médecin", h("small", { text: "optionnel" })),
     h("form", { class: "add-row", onsubmit: (e) => { e.preventDefault(); s.doctorEmail = mail.value.trim(); save(renderSettings); } }, mail, h("button", { type: "submit", text: "Enregistrer" })),
@@ -1388,8 +1459,7 @@ function init() {
       return;
     }
     renderWeek(); renderBackupNudge();
-    const tendance = trendLine();
-    if (navigator.share) navigator.share({ text: "Tendance 60 j : " + tendance }).catch(() => { /* partage annulé : rien à faire */ });
+    renderWidgetBtn();
     setStatus("Enregistré et chiffré à " + hhmm(entry.savedAt) + ".");
     $("save").textContent = "Mettre à jour la saisie";
   });
@@ -1435,6 +1505,10 @@ function init() {
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => { if (vault && ui.view === "suivi") renderSuivi(); if (vault && ui.view === "recap") renderRecap(); }, 200);
   });
+
+  // lien envoyé au widget : …/#matin ouvre la saisie du jour (après déverrouillage si besoin)
+  window.addEventListener("hashchange", () => { if (vault && location.hash === "#matin") switchView("matin"); });
+  $("widget-update").addEventListener("click", () => { const m = widgetMessage(); if (m) shareToWidget(m, setStatus); });
 
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => { /* l'appli marche aussi sans */ });
