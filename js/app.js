@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.11.1";
+const APP_VERSION = "1.12.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -95,8 +95,10 @@ function normVault(v) {
   v.settings = Object.assign({}, DEFAULT_SETTINGS, v.settings || {});
   ["zones", "triggers", "checks"].forEach((k) => { v.settings[k] = (v.settings[k] || []).slice(); });
   v.lastBackup = v.lastBackup || null;
-  v.periodNotes = v.periodNotes || [];
-  v.recapNotes = Object.assign({ concern: "", questions: "" }, v.recapNotes || {});   // remarques du patient pour la prochaine consultation   // ressentis notés sur une période, depuis l'onglet Suivi
+  v.periodNotes = v.periodNotes || [];   // ressentis notés sur une période, depuis l'onglet Suivi
+  // remarques du patient pour la prochaine consultation (un seul champ ; les deux anciens champs y sont fusionnés)
+  const rn = v.recapNotes || {};
+  v.recapNotes = { remarks: rn.remarks != null ? rn.remarks : [rn.concern, rn.questions].map((x) => (x || "").trim()).filter(Boolean).join("\n") };
   v.treatments.forEach((t) => {
     t.freq = t.freq || "asneeded"; t.days = t.days || []; t.takes = t.takes || []; t.evals = t.evals || []; t.anchor = t.anchor || null;
     if (t.freq === "biweekly") { t.freq = "interval"; t.weeks = 2; }   // ancien rythme « toutes les 2 semaines »
@@ -1159,8 +1161,7 @@ function synthesis(start, N) {
 }
 function patientLines(start) {
   const r = vault.recapNotes, out = [];
-  if (r.concern.trim()) out.push(["Ce qui me préoccupe", r.concern.trim()]);
-  if (r.questions.trim()) out.push(["Mes questions", r.questions.trim()]);
+  if (r.remarks.trim()) out.push(["Mes remarques", r.remarks.trim()]);
   feelingsIn(start, TODAY).slice(0, 2).forEach((n) => out.push(["Ressenti (" + fmtDate(n.date) + ")", n.text]));
   return out;
 }
@@ -1175,11 +1176,10 @@ function synthesisSection(start, N) {
 }
 function recapNotesForm() {
   const r = vault.recapNotes;
-  const area = (id, k, ph) => { const ta = h("textarea", { id, maxlength: "600", placeholder: ph }); ta.value = r[k];
+  const area = (id, k, ph) => { const ta = h("textarea", { id, maxlength: "1000", placeholder: ph }); ta.value = r[k];
     ta.addEventListener("change", () => { r[k] = ta.value; save(renderRecap); }); return ta; };
   return h("div", { class: "field-group" },
-    field("Ce qui me préoccupe", "optionnel, repris dans la synthèse", area("recap-concern", "concern", "Ex. : démangeaisons qui reviennent en fin de cycle")),
-    field("Mes questions", "optionnel", area("recap-questions", "questions", "Ex. : peut-on rester à une injection par mois ?")),
+    field("Mes remarques", "optionnel, reprises dans la synthèse", area("recap-remarks", "remarks", "Ex. : démangeaisons qui reviennent en fin de cycle ; peut-on rester à une injection par mois ?")),
     h("p", { class: "meta", text: "Gardé chiffré dans le carnet jusqu'à ce que tu l'effaces. Ton dernier ressenti (onglet Suivi) est repris aussi." }));
 }
 function mailSummary(start, N) {
