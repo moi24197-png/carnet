@@ -374,3 +374,9 @@ button.removable { padding-right: 12px; }
 .savebar button.widget-btn { height: 32px; background: none; color: var(--accent); font-family: inherit; font-size: 14px; font-weight: 500; text-decoration: underline; }
 .savebar button.widget-btn[hidden] { display: none; }
 .widget-preview { padding: 8px 10px; background: var(--chip); border-radius: 8px; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 12px; }
+/* Prises du médicament principal dans la semaine, ressenti sur la période */
+.day .dose { width: 6px; height: 6px; border-radius: 50%; }
+.day .dose.on { background: var(--accent); }
+.feel { display: flex; flex-direction: column; gap: 8px; }
+.feel textarea { min-height: 80px; }
+.feel ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }

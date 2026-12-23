@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.9.1";
+const APP_VERSION = "1.10.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -95,6 +95,7 @@ function normVault(v) {
   v.settings = Object.assign({}, DEFAULT_SETTINGS, v.settings || {});
   ["zones", "triggers", "checks"].forEach((k) => { v.settings[k] = (v.settings[k] || []).slice(); });
   v.lastBackup = v.lastBackup || null;
+  v.periodNotes = v.periodNotes || [];   // ressentis notés sur une période, depuis l'onglet Suivi
   v.treatments.forEach((t) => {
     t.freq = t.freq || "asneeded"; t.days = t.days || []; t.takes = t.takes || []; t.evals = t.evals || []; t.anchor = t.anchor || null;
     if (t.freq === "biweekly") { t.freq = "interval"; t.weeks = 2; }   // ancien rythme « toutes les 2 semaines »
@@ -278,8 +279,10 @@ function renderWeek() {
     const k = addDays(TODAY, -d), entry = vault && vault.entries[k], v = entry ? entry.score : null;
     const bar = h("div", { class: v ? "bar" : "bar todo" });
     if (v) bar.style.height = (v * 10) + "%";
+    const took = takenMain(k);
     week.append(h("div", { class: "day" + (d === 0 ? " today" : "") + (v ? " " + sevClass(v) : "") },
-      h("span", { class: "val", text: v || "·" }), h("div", { class: "track" }, bar),
+      h("span", { class: "val", text: v || "·" }), h("div", { class: "track" + (took ? " took" : "") }, bar),
+      h("span", { class: "dose" + (took ? " on" : ""), title: took ? "Prise de " + mainTrt().name : "", "aria-label": took ? "Prise de " + mainTrt().name : null }),
       h("span", { class: "lbl", text: d === 0 ? "Auj." : keyDate(k).toLocaleDateString("fr-FR", { weekday: "short" }).replace(".", "") })));
   }
 }
@@ -416,6 +419,10 @@ const freqText = (t) => t.freq === "interval" ? (t.weeks === 1 ? "Toutes les sem
   : t.freq === "days" ? (WEEKDAYS.filter((d) => t.days.indexOf(d[1]) >= 0).map((d) => d[0]).join(", ") || "Jours à préciser") : "À la demande";
 const isDue = (t, k) => t.freq === "interval" ? (k >= nextDue(t) && k <= TODAY)
   : k >= t.start && (t.freq === "daily" || (t.freq === "days" && t.days.indexOf(keyDate(k).getDay()) >= 0));
+// Médicament principal : le traitement mis en avant, sinon le premier traitement en cours du suivi quotidien.
+const mainTrt = () => vault ? (vault.treatments.find((t) => t.featured && !t.end)
+  || vault.treatments.find((t) => !t.end && t.target === vault.settings.name) || null) : null;
+const takenMain = (k) => { const t = mainTrt(); return Boolean(t && t.takes.indexOf(k) >= 0); };
 function setTake(t, k, on) {
   t.takes = t.takes.filter((x) => x !== k);
   if (on) { t.takes.push(k); t.takes.sort(); }
@@ -691,12 +698,13 @@ function trendBlocks(days, N) {
     let g = groups.find((x) => x.id === id);
     if (!g) { g = { id, a: k, b: k, vals: [] }; groups.push(g); }
     g.b = k; const e = vault.entries[k]; if (e && e.score) g.vals.push(e.score);
+    if (takenMain(k)) g.takes = (g.takes || 0) + 1;
   });
   while (groups.length > 1 && !groups[0].vals.length) groups.shift();   // pas de lignes vides avant la première saisie
   return groups.reverse().map((g) => {
     const n = g.vals.length, avg = n ? g.vals.reduce((x, y) => x + y, 0) / n : null;
     const label = byMonth ? capitalize(keyDate(g.a).toLocaleDateString("fr-FR", { month: "long", year: "numeric" })) : fmtDate(g.a) + " → " + fmtDate(g.b);
-    return { label, n, avg, flare: g.vals.filter((v) => v >= 7).length };
+    return { label, n, avg, flare: g.vals.filter((v) => v >= 7).length, takes: g.takes || 0 };
   });
 }
 function trendSection(days, N) {
@@ -710,7 +718,7 @@ function trendSection(days, N) {
         h("span", { class: "lbl", text: r.label }),
         h("span", { class: "track" }, r.n ? h("i", { class: sevClass(Math.round(r.avg)), style: "width:" + (r.avg / max * 100).toFixed(0) + "%" }) : null),
         h("span", { class: "val", text: r.n ? fr1(r.avg) : "–" }),
-        h("span", { class: "meta", text: r.n ? plural(r.n, "jour", "jours") + (r.flare ? " · " + r.flare + " en poussée" : "") : "aucune saisie" }))))));
+        h("span", { class: "meta", text: (r.n ? plural(r.n, "jour", "jours") + (r.flare ? " · " + r.flare + " en poussée" : "") : "aucune saisie") + (r.takes ? " · " + plural(r.takes, "prise", "prises") : "") }))))));
 }
 const checkLabel = (id) => (vault.settings.checks.find((c) => c.id === id) || {}).label;
 const isPreventive = (c) => Boolean(c && !c.on && c.ttt === "Oui");
@@ -823,7 +831,7 @@ function renderSuivi() {
 
   const W = Math.max(260, ($("view-suivi").clientWidth || 356) - 26);
   // Traitement mis en avant : ses prises sont tracées sur la courbe elle-même.
-  const feat = vault.treatments.find((t) => t.featured && !t.end);
+  const feat = mainTrt();
   const featTakes = feat ? feat.takes.filter((k) => k >= start && k <= TODAY) : [];
   const featNext = feat ? nextDueAny(feat) : null;
   const featLate = Boolean(featNext && featNext < TODAY && featNext >= start);
@@ -932,6 +940,8 @@ function renderSuivi() {
     long ? trendSection(days, N) : null, featBox,
     h("div", { class: "chart-card" }, svg), keys, h("p", { class: "meta", text: legend }), detail].filter(Boolean));   // un bloc absent (null) ne doit pas s'afficher en texte
 
+  root.append(feelingSection(start));
+
   if (feat) {
     const block = rhythmStatsBlock(feat, null);
     if (block) root.append(h("h2", { text: "Effet du rythme de " + feat.name }), block);
@@ -939,7 +949,29 @@ function renderSuivi() {
 
   const listed = pts.slice().reverse();
   if (listed.length) root.append(h("details", { class: "history" }, h("summary", { text: "Toutes les saisies de la période (" + listed.length + ")" }),
-    h("ul", null, listed.map((p) => { const e = vault.entries[p.k]; return h("li", null, h("strong", { text: fmtDay(p.k) + " " }), p.v + " · " + WORDS[p.v] + (e.triggers && e.triggers.length ? " · " + e.triggers.join(", ") : "")); }))));
+    h("ul", null, listed.map((p) => { const e = vault.entries[p.k]; return h("li", null, h("strong", { text: fmtDay(p.k) + " " }), p.v + " · " + WORDS[p.v] + (e.triggers && e.triggers.length ? " · " + e.triggers.join(", ") : "") + (feat && feat.takes.indexOf(p.k) >= 0 ? " · prise de " + feat.name : "")); }))));
+}
+
+/* Ressenti sur la période : quelques lignes libres, datées, rattachées à la période affichée. */
+const feelingsIn = (a, b) => vault.periodNotes.filter((n) => n.date >= a && n.date <= b).sort((x, y) => (x.date < y.date ? 1 : -1));
+function feelingSection(start) {
+  const ta = h("textarea", { id: "feel-text", maxlength: "600", placeholder: "Ex. : peau plus calme depuis la dernière injection, mais démangeaisons le soir", "aria-label": "Ressenti sur la période" });
+  ta.value = ui.feelDraft || "";
+  ta.addEventListener("input", () => { ui.feelDraft = ta.value; });
+  const msg = h("p", { class: "status", "aria-live": "polite" });
+  const list = vault.periodNotes.slice().sort((x, y) => (x.date < y.date ? 1 : -1));
+  return h("section", { class: "feel", "aria-labelledby": "h-feel" },
+    h("h2", { id: "h-feel" }, "Ressenti sur la période", h("small", { text: "du " + fmtDate(start) + " à aujourd'hui" })),
+    ta,
+    h("div", { class: "row" }, h("button", { type: "button", class: "primary slim", id: "feel-save", text: "Enregistrer mon ressenti", onclick: () => {
+      const text = ta.value.trim();
+      if (!text) { msg.textContent = "Écris d'abord quelques mots."; msg.className = "status err"; return; }
+      vault.periodNotes.push({ id: newId(), date: TODAY, from: start, to: TODAY, text });
+      ui.feelDraft = ""; save(renderSuivi);
+    } })), msg,
+    list.length ? h("details", { class: "history", open: true }, h("summary", { text: "Mes ressentis (" + list.length + ")" }),
+      h("ul", null, list.map((n) => h("li", null, h("strong", { text: fmtDate(n.date) }), h("span", { class: "meta", text: " · période du " + fmtDate(n.from) + " au " + fmtDate(n.to) }), h("br"), n.text, " ",
+        h("button", { type: "button", class: "link inline", text: "retirer", onclick: () => { vault.periodNotes = vault.periodNotes.filter((x) => x !== n); save(renderSuivi); } }))))) : null);
 }
 
 /* ---------- Récap de consultation ---------- */
@@ -953,7 +985,7 @@ function table(heads, rows) {
     h("tbody", null, rows.map((r) => h("tr", null, r.map((c) => h("td", { text: c == null || c === "" ? "–" : String(c) })))))));
 }
 const facts = (pairs) => h("dl", { class: "facts" }, pairs.map((p) => h("div", null, h("dt", { text: p[0] }), h("dd", { text: p[1] }))));
-function curveSvg(start, N, W, pts) {
+function curveSvg(start, N, W, pts, takes) {
   const L = 24, R = 12, T = 10, PH = 120, H = T + PH + 24, PW = W - L - R;
   const x = (i) => L + (N === 1 ? 0 : i * PW / (N - 1)), y = (v) => T + (10 - v) * PH / 9;
   const svg = sv("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Courbe de la note quotidienne sur la période" });
@@ -964,6 +996,7 @@ function curveSvg(start, N, W, pts) {
   axisTicks(N).forEach((tk) => svg.append(sv("text", { x: x(tk[0]), y: T + PH + 17, "text-anchor": tk[1], "font-size": 11, fill: "var(--muted)" }, fmtDate(addDays(start, tk[0])))));
   const d = curvePath(pts, x, y);
   if (d) svg.append(sv("path", { d, fill: "none", stroke: "var(--muted)", "stroke-opacity": 0.55, "stroke-width": 1.5, "stroke-linejoin": "round" }));
+  (takes || []).forEach((k) => { const xi = x(daysBetween(start, k)); svg.append(sv("line", { x1: xi, x2: xi, y1: T, y2: T + PH, stroke: "var(--accent)", "stroke-width": 2, "stroke-opacity": 0.45 })); });
   const r = N <= 31 ? 3.5 : N <= 92 ? 2.6 : 1.8;
   pts.forEach((p) => svg.append(sv("circle", { cx: x(p.i), cy: y(p.v), r, fill: sevColor(p.v) })));
   return svg;
@@ -980,7 +1013,13 @@ function mainSection(start, N, W, detailed) {
   const bad = pts.filter((p) => p.e.sleep === "Mauvais").length, woke = pts.filter((p) => (p.e.sleepExtra || []).length).length;
   out.push(facts([["Note moyenne", fr1(avg) + " / 10"], ["Jours notés", pts.length + " sur " + N], ["Extrêmes", Math.min(...vals) + " à " + Math.max(...vals)],
     ["Jours en poussée (7 et plus)", String(flares.length)], ["Poussées distinctes", String(episodes)], ["Nuits mauvaises", String(bad)], ["Réveils dus aux symptômes", String(woke)]]));
-  out.push(curveSvg(start, N, W, pts), severityKeys());
+  const mt = mainTrt(), mtTakes = mt ? mt.takes.filter((k) => k >= start && k <= TODAY) : [];
+  const keys = severityKeys();
+  if (mtTakes.length) keys.append(h("span", { class: "key" }, h("i", { class: "bar-key" }), "Prise de " + mt.name));
+  out.push(curveSvg(start, N, W, pts, mtTakes), keys);
+  if (mtTakes.length) out.push(h("p", null, h("strong", { text: "Prises de " + mt.name + " : " }), mtTakes.map(fmtDate).join(", ") + "."));
+  const feel = feelingsIn(start, TODAY);
+  if (feel.length) out.push(h("p", null, h("strong", { text: "Ressenti du patient sur la période" })), h("ul", null, feel.slice(0, detailed ? 6 : 2).map((n) => h("li", { text: fmtDate(n.date) + " : " + n.text }))));
   const zones = tally(pts.map((p) => p.e.zones)).slice(0, 6);
   if (zones.length) out.push(h("p", null, h("strong", { text: "Zones les plus touchées : " }), zones.map((z) => z[0] + " (" + z[1] + " j)").join(", ")));
   const trig = tally(pts.map((p) => (p.e.triggers || []).filter((t) => t !== "Aucun identifié"))).slice(0, 6);
@@ -1058,6 +1097,8 @@ function mailSummary(start, N) {
   const side = [];
   vault.treatments.forEach((t) => t.evals.filter((ev) => ev.date >= start && ev.sideEffects).forEach((ev) => side.push(ev.sideEffects + " (" + t.name + ")")));
   if (side.length) lines.push("- Effets indésirables signalés : " + side.slice(-3).join(" ; ") + ".");
+  const feel = feelingsIn(start, TODAY)[0];
+  if (feel) lines.push("- Mon ressenti (" + fmtDate(feel.date) + ") : " + feel.text.replace(/\s+/g, " "));
   lines.push("", "Bien cordialement,");
   return lines.join("\n");
 }
@@ -1321,7 +1362,7 @@ function showCode(code, sub, statusAfter) {
 function lock(message) {
   key = null; wraps = null; vault = null; showingCode = false;
   if (pendingRaw) { pendingRaw.fill(0); pendingRaw = null; }
-  Object.assign(ui, { entryDay: null, injNew: false, trtNew: false, pointFor: null, evalFor: null, freqFor: null, selDay: null, period: 30 });
+  Object.assign(ui, { feelDraft: "", entryDay: null, injNew: false, trtNew: false, pointFor: null, evalFor: null, freqFor: null, selDay: null, period: 30 });
   ui.recap = { mode: "main", days: 90, since: null, to: "" };
   ["zones", "triggers", "checks", "inj-new", "injuries-list", "trt-new", "treatments-list", "today-trt", "suivi", "recap", "reglages", "code-value", "week"].forEach((id) => { $(id).textContent = ""; });
   $("note").value = ""; setScore(null); setStatus("");
