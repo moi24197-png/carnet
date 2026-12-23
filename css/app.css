@@ -380,3 +380,7 @@ button.removable { padding-right: 12px; }
 .feel { display: flex; flex-direction: column; gap: 8px; }
 .feel textarea { min-height: 80px; }
 .feel ul { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
+/* Synthèse pour le médecin */
+.synth { border: 2px solid var(--accent); border-radius: 12px; padding: 12px 14px; }
+.synth h4 { margin: 10px 0 4px; font-size: 14px; }
+.synth ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; }

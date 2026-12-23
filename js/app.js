@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.10.0";
+const APP_VERSION = "1.11.0";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -95,7 +95,8 @@ function normVault(v) {
   v.settings = Object.assign({}, DEFAULT_SETTINGS, v.settings || {});
   ["zones", "triggers", "checks"].forEach((k) => { v.settings[k] = (v.settings[k] || []).slice(); });
   v.lastBackup = v.lastBackup || null;
-  v.periodNotes = v.periodNotes || [];   // ressentis notés sur une période, depuis l'onglet Suivi
+  v.periodNotes = v.periodNotes || [];
+  v.recapNotes = Object.assign({ concern: "", questions: "" }, v.recapNotes || {});   // remarques du patient pour la prochaine consultation   // ressentis notés sur une période, depuis l'onglet Suivi
   v.treatments.forEach((t) => {
     t.freq = t.freq || "asneeded"; t.days = t.days || []; t.takes = t.takes || []; t.evals = t.evals || []; t.anchor = t.anchor || null;
     if (t.freq === "biweekly") { t.freq = "interval"; t.weeks = 2; }   // ancien rythme « toutes les 2 semaines »
@@ -1017,9 +1018,7 @@ function mainSection(start, N, W, detailed) {
   const keys = severityKeys();
   if (mtTakes.length) keys.append(h("span", { class: "key" }, h("i", { class: "bar-key" }), "Prise de " + mt.name));
   out.push(curveSvg(start, N, W, pts, mtTakes), keys);
-  if (mtTakes.length) out.push(h("p", null, h("strong", { text: "Prises de " + mt.name + " : " }), mtTakes.map(fmtDate).join(", ") + "."));
-  const feel = feelingsIn(start, TODAY);
-  if (feel.length) out.push(h("p", null, h("strong", { text: "Ressenti du patient sur la période" })), h("ul", null, feel.slice(0, detailed ? 6 : 2).map((n) => h("li", { text: fmtDate(n.date) + " : " + n.text }))));
+  if (mtTakes.length) out.push(h("p", null, h("strong", { text: "Prises de " + mt.name + " : " }), (mtTakes.map(fmtDate).join(", ") + ".").replace("..", ".")));
   const zones = tally(pts.map((p) => p.e.zones)).slice(0, 6);
   if (zones.length) out.push(h("p", null, h("strong", { text: "Zones les plus touchées : " }), zones.map((z) => z[0] + " (" + z[1] + " j)").join(", ")));
   const trig = tally(pts.map((p) => (p.e.triggers || []).filter((t) => t !== "Aucun identifié"))).slice(0, 6);
@@ -1071,34 +1070,127 @@ function injSection(list, start, detailed) {
   });
   return h("section", null, out);
 }
-function mailSummary(start, N) {
-  const s = vault.settings, pts = [];
-  for (let i = 0; i < N; i++) { const k = addDays(start, i), e = vault.entries[k]; if (e && e.score) pts.push({ k, i, v: e.score, e }); }
-  const lines = ["Bonjour Docteur,", "", "Voici le point sur mon suivi « " + s.name + " » du " + fmtFull(start) + " au " + fmtFull(TODAY) + " :"];
-  if (pts.length) {
-    const vals = pts.map((p) => p.v), avg = vals.reduce((a, b) => a + b, 0) / vals.length, flares = pts.filter((p) => p.v >= 7);
-    let ep = 0, last = null; flares.forEach((p) => { if (last === null || p.i - last > 1) ep++; last = p.i; });
-    lines.push("- Note moyenne " + fr1(avg) + "/10 (1 = aucun symptôme, 10 = poussée sévère)" + (Math.min(...vals) === Math.max(...vals) ? "" : ", de " + Math.min(...vals) + " à " + Math.max(...vals)) + ", sur " + plural(pts.length, "jour noté", "jours notés") + ".");
-    lines.push("- " + (flares.length ? plural(flares.length, "jour", "jours") + " en poussée (note de 7 ou plus), en " + plural(ep, "épisode", "épisodes") + "." : "Aucun jour en poussée (note de 7 ou plus)."));
-    const zones = tally(pts.map((p) => p.e.zones)).slice(0, 3);
-    if (zones.length) lines.push("- Zones les plus touchées : " + zones.map((z) => z[0].toLowerCase()).join(", ") + ".");
-  } else lines.push("- Pas de saisie sur la période.");
-  vault.treatments.filter((t) => t.start <= TODAY && (!t.end || t.end >= start) && (t.featured || t.target === s.name)).forEach((t) => {
-    const takes = t.takes.filter((k) => k >= start), next = nextDueAny(t);
-    t.rhythmLog.filter((r) => r.date >= start).forEach((r) => lines.push("- " + t.name + " : rythme passé de " + rhythmText(r).replace(" → ", " à ") + " le " + fmtDate(r.date)));
-    lines.push("- " + t.name + (t.end ? " (arrêté le " + fmtDate(t.end) + ")" : "") + " : " + (takes.length ? plural(takes.length, "prise", "prises") + (takes.length <= 6 ? " (" + takes.map(fmtDate).join(", ") + ")" : "") : "aucune prise notée") + (next ? ", prochaine prévue le " + fmtDate(next) : "") + ".");
-    lines[lines.length - 1] = lines[lines.length - 1].replace(/\.\.$/, ".");
+/* ---------- Synthèse pour le médecin ----------
+   Analyse faite dans l'appli, sur le téléphone, au moment du récap : observance du traitement principal, efficacité,
+   facteurs associés aux jours difficiles, puis ce que le patient veut signaler. Aucune donnée ne sort. */
+const avgOf = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+const signed = (d) => Math.abs(d) < 0.05 ? "0,0" : fr1(d).replace("-", "−").replace(/^(?!−)/, "+");
+function weeksAt(t, k) {
+  // rythme en vigueur à une date, d'après l'historique des changements (« Toutes les N semaines »)
+  const parse = (txt) => /semaines?$/.test(txt) ? (Number((txt.match(/(\d+) semaines/) || [])[1]) || 1) : null;
+  const log = t.rhythmLog.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
+  let w = log.length ? parse(log[0].from) : null;
+  log.forEach((r) => { if (r.date <= k) w = parse(r.to); });
+  return w || t.weeks || 2;
+}
+function adherence(t, start) {
+  const takes = t.takes.filter((k) => k <= TODAY).sort(), inP = takes.filter((k) => k >= start);
+  const res = { takes: inP, late: [], verdict: "", line: "" };
+  if (t.freq === "interval") {
+    const before = takes.filter((k) => k < start).pop(), seq = (before ? [before] : []).concat(inP);
+    for (let i = 1; i < seq.length; i++) {
+      const gap = daysBetween(seq[i - 1], seq[i]), exp = 7 * weeksAt(t, seq[i - 1]);
+      if (gap > exp + 3) res.late.push({ k: seq[i], days: gap - exp });
+    }
+    const next = nextDue(t), overdue = !t.end && next < TODAY ? daysBetween(next, TODAY) : 0;
+    if (overdue > 3) res.late.push({ k: TODAY, days: overdue, pending: true });
+    const gaps = []; for (let i = 1; i < seq.length; i++) gaps.push(daysBetween(seq[i - 1], seq[i]));
+    res.verdict = !inP.length ? "aucune prise notée" : !res.late.length ? "suivi conforme" : res.late.length === 1 && res.late[0].days <= 7 ? "un léger retard" : "irrégulier";
+    res.line = plural(inP.length, "prise", "prises") + " sur la période" + (gaps.length ? ", intervalle moyen " + Math.round(avgOf(gaps)) + " jours pour " + 7 * weeksAt(t, TODAY) + " prévus" : "")
+      + (res.late.length ? " ; " + res.late.map((l) => l.pending ? "prise attendue depuis " + plural(l.days, "jour", "jours") : "retard de " + plural(l.days, "jour", "jours") + " le " + fmtDate(l.k)).join(", ") : "");
+  } else if (t.freq === "daily" || t.freq === "days") {
+    const due = []; for (let k = start < t.start ? t.start : start; k <= TODAY; k = addDays(k, 1)) if (isDue(t, k)) due.push(k);
+    const pct = due.length ? Math.round(100 * due.filter((k) => t.takes.indexOf(k) >= 0).length / due.length) : null;
+    res.verdict = pct === null ? "pas de prise prévue" : pct >= 90 ? "suivi conforme" : pct >= 70 ? "quelques oublis" : "irrégulier";
+    res.line = pct === null ? "" : pct + " % des prises prévues notées (" + due.length + " jours prévus)";
+  } else { res.verdict = "à la demande"; res.line = plural(inP.length, "prise", "prises") + " sur la période"; }
+  return res;
+}
+function synthesis(start, N) {
+  const s = vault.settings, t = mainTrt(), key = [], discuss = [];
+  const scored = (a, b) => { const out = []; for (let k = a; k <= b; k = addDays(k, 1)) { const e = vault.entries[k]; if (e && e.score) out.push({ k, v: e.score, e }); } return out; };
+  const pts = scored(start, TODAY), vals = pts.map((p) => p.v), avg = avgOf(vals);
+  if (!pts.length) return { key: ["Aucune saisie sur la période."], discuss: [], patient: patientLines(start) };
+  // 1. Observance
+  let adh = null;
+  if (t) {
+    adh = adherence(t, start);
+    key.push("Observance de " + t.name + " (" + freqText(t).toLowerCase() + ") : " + adh.verdict + (adh.line ? ". " + capitalize(adh.line) : "") + ".");
+    if (adh.verdict === "irrégulier") discuss.push("Prises de " + t.name + " irrégulières sur la période : à prendre en compte avant de juger l'efficacité.");
+    t.rhythmLog.filter((r) => r.date >= start).forEach((r) => key.push("Rythme de " + t.name + " modifié le " + fmtDate(r.date) + " : " + rhythmText(r) + "."));
+  }
+  // 2. Efficacité : niveau, évolution, comparaison avec la période précédente, effet entre deux prises
+  const flares = vals.filter((v) => v >= 7).length, flarePct = Math.round(100 * flares / vals.length);
+  const prev = scored(addDays(start, -N), addDays(start, -1)).map((p) => p.v);
+  const days = []; for (let i = 0; i < N; i++) days.push(addDays(start, i));
+  const tr = trendInfo(days, N);
+  const bits = ["note moyenne " + fr1(avg) + "/10 sur " + plural(pts.length, "jour noté", "jours notés"), flares ? flares + " jours en poussée (" + flarePct + " %)" : "aucun jour en poussée"];
+  if (prev.length >= 5) bits.push(signed(avg - avgOf(prev)) + " par rapport à la période précédente (" + fr1(avgOf(prev)) + ")");
+  if (tr.word) bits.push("tendance " + tr.word + " au fil de la période");
+  let verdict = avg <= 3.5 && flarePct < 10 ? "symptômes bien contrôlés" : avg >= 6 || flarePct >= 30 ? "contrôle insuffisant" : "contrôle partiel";
+  key.push("Efficacité : " + verdict + " (" + bits.join(", ") + ").");
+  if (verdict === "contrôle insuffisant") discuss.push("Symptômes insuffisamment contrôlés malgré le traitement en cours.");
+  if (prev.length >= 5 && avg - avgOf(prev) >= 1) discuss.push("Aggravation nette par rapport à la période précédente (" + signed(avg - avgOf(prev)) + ").");
+  if (t && t.freq === "interval" && t.takes.length) {
+    const w = [[], [], [], []];
+    pts.forEach((p) => { const last = t.takes.filter((x) => x <= p.k).pop(); if (last) w[Math.min(3, Math.floor(daysBetween(last, p.k) / 7))].push(p.v); });
+    const cycle = 7 * weeksAt(t, TODAY), lastW = Math.min(3, Math.ceil(cycle / 7) - 1);
+    if (lastW > 0 && w[0].length >= 4 && w[lastW].length >= 4) {
+      const d = avgOf(w[lastW]) - avgOf(w[0]);
+      key.push("Entre deux prises : " + fr1(avgOf(w[0])) + " la 1re semaine, " + fr1(avgOf(w[lastW])) + " la " + (lastW + 1) + "e semaine (" + signed(d) + ").");
+      if (d >= 1) discuss.push("L'effet de " + t.name + " semble s'estomper avant la prise suivante (" + signed(d) + " en fin de cycle).");
+    }
+  }
+  // 3. Facteurs associés aux jours difficiles
+  const assoc = [];
+  s.triggers.filter((x) => x !== "Aucun identifié").forEach((tg) => {
+    const on = pts.filter((p) => (p.e.triggers || []).indexOf(tg) >= 0).map((p) => p.v), off = pts.filter((p) => (p.e.triggers || []).indexOf(tg) < 0).map((p) => p.v);
+    if (on.length >= 3 && off.length >= 3 && avgOf(on) - avgOf(off) >= 1) assoc.push(tg.toLowerCase() + " (" + signed(avgOf(on) - avgOf(off)) + ", " + on.length + " j)");
   });
+  const bad = pts.filter((p) => p.e.sleep === "Mauvais" || (p.e.sleepExtra || []).length).length;
+  if (assoc.length) key.push("Jours plus difficiles associés à : " + assoc.join(", ") + ".");
+  if (bad >= 3) key.push("Sommeil perturbé " + plural(bad, "nuit", "nuits") + " sur " + pts.length + ".");
   s.checks.forEach((c) => {
-    const on = pts.filter((p) => (p.e.checks || {})[c.id] && p.e.checks[c.id].on).length;
-    const prev = pts.filter((p) => isPreventive((p.e.checks || {})[c.id])).length;
-    if (on || prev) lines.push("- " + c.label + " : " + (on ? plural(on, "jour", "jours") : "aucun jour") + (prev ? ", traitement préventif pris " + prev + " fois" : "") + ".");
+    const on = pts.filter((p) => (p.e.checks || {})[c.id] && p.e.checks[c.id].on).length, pv = pts.filter((p) => isPreventive((p.e.checks || {})[c.id])).length;
+    if (on || pv) key.push(c.label + " : " + (on ? plural(on, "jour", "jours") : "aucun jour") + (pv ? ", traitement préventif " + pv + " fois" : "") + ".");
   });
-  const side = [];
-  vault.treatments.forEach((t) => t.evals.filter((ev) => ev.date >= start && ev.sideEffects).forEach((ev) => side.push(ev.sideEffects + " (" + t.name + ")")));
-  if (side.length) lines.push("- Effets indésirables signalés : " + side.slice(-3).join(" ; ") + ".");
-  const feel = feelingsIn(start, TODAY)[0];
-  if (feel) lines.push("- Mon ressenti (" + fmtDate(feel.date) + ") : " + feel.text.replace(/\s+/g, " "));
+  vault.treatments.forEach((tt) => tt.evals.filter((ev) => ev.date >= start && ev.sideEffects).slice(-2).forEach((ev) => discuss.push("Effet indésirable signalé sous " + tt.name + " : " + ev.sideEffects + ".")));
+  return { key, discuss, patient: patientLines(start) };
+}
+function patientLines(start) {
+  const r = vault.recapNotes, out = [];
+  if (r.concern.trim()) out.push(["Ce qui me préoccupe", r.concern.trim()]);
+  if (r.questions.trim()) out.push(["Mes questions", r.questions.trim()]);
+  feelingsIn(start, TODAY).slice(0, 2).forEach((n) => out.push(["Ressenti (" + fmtDate(n.date) + ")", n.text]));
+  return out;
+}
+function synthesisSection(start, N) {
+  const sy = synthesis(start, N);
+  return h("section", { class: "synth" }, h("h3", { text: "Synthèse pour le médecin" }),
+    h("p", { class: "meta", text: "Calculée dans l'appli à partir des saisies. Les associations sont des indications, pas des preuves." }),
+    h("h4", { text: "En bref" }), h("ul", null, sy.key.map((l) => h("li", { text: l }))),
+    sy.discuss.length || sy.patient.length ? h("h4", { text: "À discuter" }) : null,
+    sy.patient.length ? h("ul", null, sy.patient.map((p) => h("li", null, h("strong", { text: p[0] + " : " }), p[1]))) : null,
+    sy.discuss.length ? h("ul", null, sy.discuss.map((l) => h("li", { text: l }))) : null);
+}
+function recapNotesForm() {
+  const r = vault.recapNotes;
+  const area = (id, k, ph) => { const ta = h("textarea", { id, maxlength: "600", placeholder: ph }); ta.value = r[k];
+    ta.addEventListener("change", () => { r[k] = ta.value; save(renderRecap); }); return ta; };
+  return h("div", { class: "field-group" },
+    field("Ce qui me préoccupe", "optionnel, repris dans la synthèse", area("recap-concern", "concern", "Ex. : démangeaisons qui reviennent en fin de cycle")),
+    field("Mes questions", "optionnel", area("recap-questions", "questions", "Ex. : peut-on rester à une injection par mois ?")),
+    h("p", { class: "meta", text: "Gardé chiffré dans le carnet jusqu'à ce que tu l'effaces. Ton dernier ressenti (onglet Suivi) est repris aussi." }));
+}
+function mailSummary(start, N) {
+  const s = vault.settings, sy = synthesis(start, N);
+  const lines = ["Bonjour Docteur,", "", "Voici la synthèse de mon suivi « " + s.name + " » du " + fmtFull(start) + " au " + fmtFull(TODAY) + " (note de 1 = aucun symptôme à 10 = poussée sévère) :", ""];
+  sy.key.forEach((l) => lines.push("- " + l));
+  if (sy.patient.length || sy.discuss.length) {
+    lines.push("", "À discuter :");
+    sy.patient.forEach((p) => lines.push("- " + p[0] + " : " + p[1].replace(/\s+/g, " ")));
+    sy.discuss.forEach((l) => lines.push("- " + l));
+  }
   lines.push("", "Bien cordialement,");
   return lines.join("\n");
 }
@@ -1141,6 +1233,7 @@ function renderRecap() {
       "aria-pressed": !rc.since && sp[1] === rc.days ? "true" : "false", onclick: () => { rc.days = sp[1]; rc.since = null; renderRecap(); } })))),
     field("Ou depuis une date", "ton dernier rendez-vous, par exemple", since),
     field("Destinataire", "optionnel, non enregistré", to),
+    recapNotesForm(),
     h("button", { type: "button", class: "primary", id: "recap-print", text: "Enregistrer en PDF", onclick: printRecap }),
     h("p", { class: "meta", text: "Dans la fenêtre qui s'ouvre, choisis « Enregistrer au format PDF » comme imprimante." }),
     mailBlock(start, N)));
@@ -1155,6 +1248,7 @@ function renderRecap() {
       h("span", { class: "meta", text: "Établi le " + fmtFull(TODAY) + " à partir des saisies quotidiennes du patient. Note quotidienne : 1 = aucun symptôme, 10 = poussée sévère. Douleur et gêne : 0 = aucune, 10 = maximale. Efficacité : 10 = très efficace." })));
   const featT = vault.treatments.find((t) => t.featured);
   const featBlock = featT && rc.mode !== "injuries" ? rhythmStatsBlock(featT, "Effet du rythme de " + featT.name) : null;
+  if (rc.mode !== "injuries") doc.append(synthesisSection(start, N));
   if (rc.mode === "main") doc.append(mainSection(start, N, W, true), trtSection(treatments.filter((t) => injNames.indexOf(t.target) < 0), start));
   else if (rc.mode === "injuries") doc.append(injSection(injuries, start, true), trtSection(treatments.filter((t) => injNames.indexOf(t.target) >= 0), start));
   else doc.append(mainSection(start, N, W, false), injSection(injuries, start, false), trtSection(treatments, start));
