@@ -7,7 +7,7 @@ import {
 } from "./crypto.js";
 import { DEFAULT_SETTINGS, SLEEP_EXTRA } from "./defaults.js";
 
-const APP_VERSION = "1.11.0";
+const APP_VERSION = "1.11.1";
 const STORE_KEY = "carnet-coffre";
 const MIN_PASS = 12;
 const LOCK_AFTER_MS = 3 * 60 * 1000;
@@ -1635,8 +1635,12 @@ function init() {
   setInterval(checkIdle, 5000);
   document.addEventListener("visibilitychange", checkIdle);
 
-  let resizeTimer = null;
+  // Seul un changement de largeur redessine les graphiques : l'ouverture du clavier ne change que la hauteur,
+  // et redessiner à ce moment ferait perdre le champ en cours de saisie.
+  let resizeTimer = null, lastWidth = window.innerWidth;
   window.addEventListener("resize", () => {
+    if (window.innerWidth === lastWidth) return;
+    lastWidth = window.innerWidth;
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => { if (vault && ui.view === "suivi") renderSuivi(); if (vault && ui.view === "recap") renderRecap(); }, 200);
   });
